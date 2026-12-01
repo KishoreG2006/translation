@@ -115,12 +115,11 @@ class IndicTranslator:
                     num_return_sequences=1,
                 )
 
-            with tokenizer.as_target_tokenizer():
-                decoded = tokenizer.batch_decode(
-                    generated.detach().cpu().tolist(),
-                    skip_special_tokens=True,
-                    clean_up_tokenization_spaces=True,
-                )
+            decoded = tokenizer.batch_decode(
+                generated.detach().cpu().tolist(),
+                skip_special_tokens=True,
+                clean_up_tokenization_spaces=True,
+            )
             raw_translation = ip.postprocess_batch(decoded, lang=tgt_tag)[0]
             backend = "indictrans2"
         else:
