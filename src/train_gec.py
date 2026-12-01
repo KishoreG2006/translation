@@ -1,6 +1,7 @@
 """LoRA (PEFT) fine-tuning script for mT5 Grammar Error Correction on free T4 GPUs."""
 
 import argparse
+import inspect
 import json
 from pathlib import Path
 from typing import Dict, List
@@ -32,10 +33,15 @@ def train(args: argparse.Namespace) -> None:
         Seq2SeqTrainingArguments,
     )
 
+    use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+    model_dtype = torch.bfloat16 if use_bf16 else torch.float32
+
     tokenizer = AutoTokenizer.from_pretrained(args.base_model)
+    load_sig = inspect.signature(AutoModelForSeq2SeqLM.from_pretrained)
+    dtype_kwarg = "dtype" if "dtype" in load_sig.parameters else "torch_dtype"
     model = AutoModelForSeq2SeqLM.from_pretrained(
         args.base_model,
-        torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
+        **{dtype_kwarg: model_dtype},
     )
 
     lora_cfg = LoraConfig(
@@ -91,19 +97,22 @@ def train(args: argparse.Namespace) -> None:
         gradient_accumulation_steps=args.grad_accum,
         num_train_epochs=args.epochs,
         weight_decay=0.01,
-        fp16=torch.cuda.is_available(),
+        fp16=False,  # mT5 produces NaN gradients in fp16; use bf16 or fp32
+        bf16=use_bf16,
         predict_with_generate=True,
         logging_steps=10,
         save_total_limit=2,
         report_to="none",
     )
 
+    trainer_sig = inspect.signature(Seq2SeqTrainer.__init__)
+    tok_kwarg = "processing_class" if "processing_class" in trainer_sig.parameters else "tokenizer"
     trainer = Seq2SeqTrainer(
         model=model,
         args=training_args,
         train_dataset=tokenized["train"],
         eval_dataset=tokenized["test"],
-        tokenizer=tokenizer,
+        **{tok_kwarg: tokenizer},
         data_collator=DataCollatorForSeq2Seq(tokenizer=tokenizer, model=model),
     )
 
