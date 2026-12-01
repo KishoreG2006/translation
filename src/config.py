@@ -1,0 +1,49 @@
+"""Central configuration for models, devices, and data paths."""
+
+from dataclasses import dataclass, field
+from pathlib import Path
+import os
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT_DIR / "data"
+
+
+def detect_device() -> str:
+    """Return 'cuda' if a CUDA GPU is available, otherwise 'cpu'."""
+    try:
+        import torch
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    except ImportError:
+        return "cpu"
+
+
+@dataclass
+class PipelineConfig:
+    """Configuration for the multilingual NLP pipeline."""
+
+    # Paths
+    glossary_path: Path = DATA_DIR / "glossary.json"
+    error_templates_path: Path = DATA_DIR / "error_templates.json"
+    tanglish_lexicon_path: Path = DATA_DIR / "tanglish_lexicon.json"
+
+    # Model identifiers (cloud-friendly defaults)
+    whisper_model_size: str = os.getenv("WHISPER_MODEL_SIZE", "small")
+    whisper_backend: str = os.getenv("WHISPER_BACKEND", "auto")  # auto | groq | faster-whisper | openai-whisper | transformers
+    groq_api_key: str = os.getenv("GROQ_API_KEY", "")
+
+    gec_model_name: str = os.getenv("GEC_MODEL_NAME", "google/mt5-small")
+    gec_lora_path: str = os.getenv("GEC_LORA_PATH", "")  # Optional fine-tuned LoRA adapter path or HF repo
+
+    # IndicTrans2 defaults: use distilled 200M for low-VRAM (free T4) or 1B for full quality
+    mt_en_ta_model: str = os.getenv("MT_EN_TA_MODEL", "ai4bharat/indictrans2-en-indic-dist-200M")
+    mt_ta_en_model: str = os.getenv("MT_TA_EN_MODEL", "ai4bharat/indictrans2-indic-en-dist-200M")
+
+    # TTS voices (edge-tts)
+    tts_ta_voice: str = "ta-IN-PallaviNeural"
+    tts_en_voice: str = "en-IN-NeerjaNeural"
+
+    # Execution mode
+    device: str = field(default_factory=detect_device)
+    show_english_terms_in_brackets: bool = True
+    load_heavy_models: bool = True  # Set False for fast unit tests / dry-run mode
+    max_history_items: int = 20

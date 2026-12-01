@@ -1,0 +1,150 @@
+{
+  "algorithm": {
+    "tamil": "வழிமுறை",
+    "category": "Computer Science"
+  },
+  "array": {
+    "tamil": "அணி",
+    "category": "Data Structures"
+  },
+  "artificial intelligence": {
+    "tamil": "செயற்கை நுண்ணறிவு",
+    "category": "AI/ML"
+  },
+  "bandwidth": {
+    "tamil": "அலைக்கற்றை அகலம்",
+    "category": "Networking"
+  },
+  "binary tree": {
+    "tamil": "இரும மரம்",
+    "category": "Data Structures"
+  },
+  "bus": {
+    "tamil": "தரவுப் பாதை",
+    "category": "Computer Architecture"
+  },
+  "cache": {
+    "tamil": "இடைமாற்று நினைவகம்",
+    "category": "Computer Architecture"
+  },
+  "compiler": {
+    "tamil": "நிரல்மொழிமாற்றி",
+    "category": "Systems"
+  },
+  "cpu": {
+    "tamil": "மையச் செயலகம்",
+    "category": "Computer Architecture"
+  },
+  "database": {
+    "tamil": "தரவுத்தளம்",
+    "category": "DBMS"
+  },
+  "deadlock": {
+    "tamil": "முட்டுக்கட்டை நிலை",
+    "category": "Operating Systems"
+  },
+  "encryption": {
+    "tamil": "மறையாக்கம்",
+    "category": "Cybersecurity"
+  },
+  "function": {
+    "tamil": "செயற்கூறு",
+    "category": "Programming"
+  },
+  "gradient descent": {
+    "tamil": "சரிவு இறக்கம்",
+    "category": "Machine Learning"
+  },
+  "hash table": {
+    "tamil": "ஹாஷ் அட்டவணை",
+    "category": "Data Structures"
+  },
+  "inheritance": {
+    "tamil": "மரபுரிமம்",
+    "category": "OOP"
+  },
+  "interrupt": {
+    "tamil": "குறுக்கீடு",
+    "category": "Operating Systems"
+  },
+  "kernel": {
+    "tamil": "கரு",
+    "category": "Operating Systems"
+  },
+  "linked list": {
+    "tamil": "இணைக்கப்பட்ட பட்டியல்",
+    "category": "Data Structures"
+  },
+  "machine learning": {
+    "tamil": "இயந்திரக் கற்றல்",
+    "category": "AI/ML"
+  },
+  "neural network": {
+    "tamil": "நரம்பியல் வலையமைப்பு",
+    "category": "AI/ML"
+  },
+  "operating system": {
+    "tamil": "இயக்க முறைமை",
+    "category": "Operating Systems"
+  },
+  "packet": {
+    "tamil": "தரவுப் பொட்டலம்",
+    "category": "Networking"
+  },
+  "pointer": {
+    "tamil": "சுட்டி",
+    "category": "Programming"
+  },
+  "polymorphism": {
+    "tamil": "பல்லுருவாக்கம்",
+    "category": "OOP"
+  },
+  "protocol": {
+    "tamil": "நெறிமுறை",
+    "category": "Networking"
+  },
+  "queue": {
+    "tamil": "வரிசை",
+    "category": "Data Structures"
+  },
+  "ram": {
+    "tamil": "தற்காலிக நினைவகம்",
+    "category": "Computer Architecture"
+  },
+  "recursion": {
+    "tamil": "தற்சுழற்சி",
+    "category": "Programming"
+  },
+  "register": {
+    "tamil": "பதிவகம்",
+    "category": "Computer Architecture"
+  },
+  "semiconductor": {
+    "tamil": "குறைக்கடத்தி",
+    "category": "Electronics"
+  },
+  "stack": {
+    "tamil": "அடுக்கு",
+    "category": "Data Structures"
+  },
+  "thread": {
+    "tamil": "புரி",
+    "category": "Operating Systems"
+  },
+  "time complexity": {
+    "tamil": "நேரச் சிக்கல்தன்மை",
+    "category": "Algorithms"
+  },
+  "transformer": {
+    "tamil": "மின்மாற்றி / டிரான்ஸ்ஃபார்மர்",
+    "category": "Engineering / AI"
+  },
+  "variable": {
+    "tamil": "மாறி",
+    "category": "Programming"
+  },
+  "voltage": {
+    "tamil": "மின்னழுத்தம்",
+    "category": "Electrical"
+  }
+}
