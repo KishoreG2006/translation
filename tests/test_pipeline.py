@@ -116,7 +116,8 @@ class TestMultilingualPipeline(unittest.TestCase):
         mt5_cfg = PipelineConfig(gec_model_name="google/mt5-small", gec_lora_path="", load_heavy_models=False)
         mt5_gec = MultilingualNLPPipeline(mt5_cfg).gec
         resolved_model, _ = mt5_gec._resolve_model_and_lora()
-        self.assertEqual(resolved_model, "vennify/t5-base-grammar-correction")
+        self.assertEqual(resolved_model, "grammarly/coedit-large")
+        self.assertEqual(self.pipeline.gec._task_prefix(), "Fix grammatical errors in this sentence: ")
 
     def test_empty_input_raises_value_error(self):
         with self.assertRaises(ValueError):

@@ -53,10 +53,27 @@ class GrammarCorrector:
                 except Exception:
                     pass
         elif "mt5" in model_name.lower() and "gec" not in model_name.lower() and "grammar" not in model_name.lower():
-            # Un-finetuned google/mt5-* emits <extra_id_0> sentinels on GEC prompts; switch to fine-tuned T5 GEC
-            model_name = "vennify/t5-base-grammar-correction"
+            # Un-finetuned google/mt5-* emits <extra_id_0> sentinels on GEC prompts; switch to fine-tuned GEC
+            model_name = "grammarly/coedit-large"
 
         return model_name, lora_path
+
+    def _task_prefix(self) -> str:
+        if "coedit" in self._effective_model_name.lower():
+            return "Fix grammatical errors in this sentence: "
+        return self.TASK_PREFIX
+
+    @staticmethod
+    def _post_gec_technical_cleanup(text: str) -> str:
+        """Apply safe uncountable technical noun fixes after neural GEC."""
+        for pat, repl in [
+            (r"\bdatas\b", "data"),
+            (r"\binformations\b", "information"),
+            (r"\bsoftwares\b", "software"),
+            (r"\bhardwares\b", "hardware"),
+        ]:
+            text = re.sub(pat, repl, text, flags=re.IGNORECASE)
+        return text
 
     def _load_mt5(self) -> bool:
         if self._mode is not None:
@@ -216,7 +233,7 @@ class GrammarCorrector:
         if self._load_mt5():
             import torch
 
-            prompt = f"{self.TASK_PREFIX}{text}"
+            prompt = f"{self._task_prefix()}{text}"
             inputs = self._tokenizer(
                 prompt,
                 return_tensors="pt",
@@ -252,6 +269,8 @@ class GrammarCorrector:
             if not self._is_valid_correction(text, corrected):
                 corrected = self._lightweight_rule_fallback(text)
                 backend = f"{backend}->rule-fallback(sentinel-guard)"
+            else:
+                corrected = self._post_gec_technical_cleanup(corrected)
         else:
             corrected = self._lightweight_rule_fallback(text)
             backend = "rule-fallback"

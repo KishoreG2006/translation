@@ -31,7 +31,7 @@ class PipelineConfig:
     whisper_backend: str = os.getenv("WHISPER_BACKEND", "auto")  # auto | groq | faster-whisper | openai-whisper | transformers
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
 
-    gec_model_name: str = os.getenv("GEC_MODEL_NAME", "vennify/t5-base-grammar-correction")
+    gec_model_name: str = os.getenv("GEC_MODEL_NAME", "grammarly/coedit-large")
     gec_lora_path: str = os.getenv("GEC_LORA_PATH", "")  # Optional fine-tuned LoRA adapter path or HF repo
 
     # IndicTrans2 defaults: use distilled 200M for low-VRAM (free T4) or 1B for full quality

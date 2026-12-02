@@ -102,7 +102,11 @@ def compute_correction_gain(
     }
 
 
-def evaluate_dataset(dataset_path: Path, load_heavy_models: bool = True) -> Dict:
+def evaluate_dataset(
+    dataset_path: Path,
+    load_heavy_models: bool = True,
+    show_samples: int = 0,
+) -> Dict:
     """Run ablation evaluation on a JSONL file containing source, target, and tamil_ref."""
     cfg = PipelineConfig(load_heavy_models=load_heavy_models)
     pipeline = MultilingualNLPPipeline(cfg)
@@ -117,23 +121,25 @@ def evaluate_dataset(dataset_path: Path, load_heavy_models: bool = True) -> Dict
                 tamil_refs.append(row["tamil_ref"])
 
     corrected_sentences = []
+    mt_normal = []
     mt_on_raw = []
     mt_on_corrected = []
     latencies = []
 
-    for src in sources:
-        # Full pipeline (with GEC before MT)
+    for idx, src in enumerate(sources):
+        # Full pipeline (with GEC + Glossary before MT)
         res_full = pipeline.run(
             text_input=src,
             target_language="ta",
             enable_tts=False,
-            compare_with_baseline=False,
+            compare_with_baseline=True,
         )
         corrected_sentences.append(res_full.corrected_english)
         mt_on_corrected.append(res_full.translated_output)
+        mt_normal.append(res_full.baseline_translation)
         latencies.append(res_full.latencies["total"])
 
-        # Ablation: Translate raw uncorrected sentence directly
+        # Ablation: Translate raw uncorrected sentence with glossary protection (no GEC)
         pre_raw = pipeline.preprocessor.process(src, language_hint="en", mask_tokens=True)
         mt_raw = pipeline.translator.translate(
             pre_raw.masked_text,
@@ -143,20 +149,36 @@ def evaluate_dataset(dataset_path: Path, load_heavy_models: bool = True) -> Dict
         )
         mt_on_raw.append(mt_raw.translated_text)
 
+        if show_samples > 0 and idx < show_samples:
+            print(f"\n--- Sample {idx + 1} ---")
+            print(f"Raw Input   : {src}")
+            print(f"GEC Output  : {res_full.corrected_english}")
+            print(f"Target Ref  : {targets[idx]}")
+            print(f"Normal MT   : {res_full.baseline_translation}")
+            print(f"Our Project : {res_full.translated_output}")
+            print(f"Tamil Ref   : {tamil_refs[idx]}")
+
     # Exact-match GEC precision/recall approximation when token-level ERRANT isn't forced
     exact_matches = sum(1 for c, t in zip(corrected_sentences, targets) if c.strip() == t.strip())
     approx_prec = exact_matches / max(len(targets), 1)
     approx_rec = approx_prec
 
     gain_metrics = compute_correction_gain(mt_on_raw, mt_on_corrected, tamil_refs)
+    normal_bleu, normal_chrf = compute_corpus_bleu_chrf(mt_normal, tamil_refs)
     term_acc = compute_term_accuracy(mt_on_corrected, sources, pipeline.preprocessor.glossary)
+    normal_term_acc = compute_term_accuracy(mt_normal, sources, pipeline.preprocessor.glossary)
 
     return {
         "num_samples": len(sources),
         "gec_exact_match": round(approx_prec, 4),
         "gec_f05_approx": compute_f05(approx_prec, approx_rec),
         "term_accuracy": term_acc,
+        "normal_term_accuracy": normal_term_acc,
         "avg_latency_sec": round(sum(latencies) / max(len(latencies), 1), 4),
+        "bleu_normal_mt": normal_bleu,
+        "chrf_normal_mt": normal_chrf,
+        "gain_vs_normal_bleu": round(gain_metrics["bleu_corrected"] - normal_bleu, 2),
+        "gain_vs_normal_chrf": round(gain_metrics["chrf_corrected"] - normal_chrf, 2),
         **gain_metrics,
     }
 
@@ -165,9 +187,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate pipeline & Correction Gain G")
     parser.add_argument("--dataset", default="data/student_gec_sample.jsonl")
     parser.add_argument("--dry-run", action="store_true", help="Skip heavy models for fast structural check")
+    parser.add_argument("--show-samples", type=int, default=0, help="Print N sample comparisons")
     args = parser.parse_args()
 
-    results = evaluate_dataset(Path(args.dataset), load_heavy_models=not args.dry_run)
+    results = evaluate_dataset(
+        Path(args.dataset),
+        load_heavy_models=not args.dry_run,
+        show_samples=args.show_samples,
+    )
     print(json.dumps(results, indent=2, ensure_ascii=False))
 
 
