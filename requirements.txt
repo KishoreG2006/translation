@@ -1,6 +1,8 @@
 # Core Deep Learning & Transformers
 torch>=2.1.0
 transformers>=4.40.0,<4.50.0
+huggingface-hub>=0.26.0,<1.0
+click>=7.1,<8.2
 accelerate>=0.29.0
 peft>=0.10.0
 datasets>=2.19.0
