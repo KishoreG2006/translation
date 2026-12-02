@@ -87,6 +87,9 @@ class TextPreprocessor:
             return "en"
         if clean in self.tanglish_lexicon and self.tanglish_lexicon[clean] != clean:
             return "tanglish"
+        # Detect common Romanized Tamil verb/question suffixes for customized Tanglish inputs
+        if re.search(r"(?:unga|ngal|aagudhu|varudhu|pogudhu|pannu|sollu|iruku|irukku|theriy|puriy)$", clean):
+            return "tanglish"
         return "en"
 
     def detect_language(self, text: str, language_hint: Optional[str] = None) -> Tuple[str, List[Tuple[str, str]]]:
@@ -124,6 +127,9 @@ class TextPreprocessor:
             if label == "tanglish":
                 if lower_core in self.tanglish_lexicon:
                     ta_word = self.tanglish_lexicon[lower_core]
+                    if ta_word == "":
+                        changed = True
+                        continue
                     if ta_word != lower_core:
                         converted_tokens.append(f"{prefix}{ta_word}{suffix}")
                         changed = True
@@ -141,6 +147,28 @@ class TextPreprocessor:
 
         return " ".join(converted_tokens), changed
 
+    def shield_code_and_formulas(self, text: str) -> Tuple[str, Dict[str, ProtectedToken]]:
+        """Shield only math formulas and code identifiers (keeps natural nouns visible for GEC)."""
+        protected: Dict[str, ProtectedToken] = {}
+        working = text
+        idx = 0
+
+        def _register(original: str, kind: str) -> str:
+            nonlocal idx
+            placeholder = f"XTERM{idx}X"
+            idx += 1
+            protected[placeholder] = ProtectedToken(
+                placeholder=placeholder,
+                original=original,
+                kind=kind,
+                tamil_equivalent=None,
+            )
+            return placeholder
+
+        working = FORMULA_RE.sub(lambda m: _register(m.group(0), "formula"), working)
+        working = CODE_IDENT_RE.sub(lambda m: _register(m.group(0), "code"), working)
+        return working, protected
+
     def shield_protected_tokens(self, text: str) -> Tuple[str, Dict[str, ProtectedToken]]:
         """Replace glossary terms, formulas, code identifiers, and acronyms with placeholders."""
         protected: Dict[str, ProtectedToken] = {}
@@ -149,7 +177,7 @@ class TextPreprocessor:
 
         def _register(original: str, kind: str, ta_eq: Optional[str] = None) -> str:
             nonlocal idx
-            placeholder = f"__TERM_{idx}__"
+            placeholder = f"XTERM{idx}X"
             idx += 1
             protected[placeholder] = ProtectedToken(
                 placeholder=placeholder,
@@ -173,7 +201,7 @@ class TextPreprocessor:
 
         # 3. Engineering glossary terms (case-insensitive whole word/phrase match)
         for term in self._sorted_terms:
-            pattern = re.compile(rf"(?<!__)\b{re.escape(term)}\b(?!__)", re.IGNORECASE)
+            pattern = re.compile(rf"(?<!XTERM)\b{re.escape(term)}\b", re.IGNORECASE)
             if pattern.search(working):
                 ta_eq = self.glossary[term].get("tamil")
                 working = pattern.sub(lambda m: _register(m.group(0), "glossary", ta_eq), working)
@@ -181,7 +209,7 @@ class TextPreprocessor:
         # 4. Remaining uppercase acronyms (e.g., HTTP, API, ALU)
         def _sub_acronym(m: re.Match) -> str:
             tok = m.group(0)
-            if tok.startswith("__"):
+            if tok.startswith("XTERM"):
                 return tok
             return _register(tok, "acronym")
 
@@ -207,10 +235,15 @@ class TextPreprocessor:
             else:
                 replacement = info.original
 
-            # Handle slight spacing or casing artifacts introduced by MT models around placeholders
-            fuzzy_pat = re.compile(re.escape(placeholder).replace("_", r"[_\s]*"), re.IGNORECASE)
+            # Match exact or slightly spaced/lowercased placeholder produced by MT models
+            num_match = re.search(r"\d+", placeholder)
+            num_str = num_match.group(0) if num_match else ""
+            fuzzy_pat = re.compile(
+                rf"(?:X\s*TERM\s*{num_str}\s*X|__\s*TERM\s*_\s*{num_str}\s*__)",
+                re.IGNORECASE,
+            )
             if fuzzy_pat.search(restored):
-                restored = fuzzy_pat.sub(replacement, restored)
+                restored = fuzzy_pat.sub(lambda _: replacement, restored)
             elif placeholder in restored:
                 restored = restored.replace(placeholder, replacement)
         return restored

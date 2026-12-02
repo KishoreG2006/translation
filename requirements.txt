@@ -1,6 +1,6 @@
 # Core Deep Learning & Transformers
 torch>=2.1.0
-transformers>=4.40.0
+transformers>=4.40.0,<4.50.0
 accelerate>=0.29.0
 peft>=0.10.0
 datasets>=2.19.0
@@ -26,7 +26,7 @@ indic-nlp-library>=0.92
 # ai4bharat-transliteration (optional IndicXlit for Tanglish -> Tamil)
 
 # Text-to-Speech (Zero GPU)
-edge-tts>=6.1.12
+edge-tts>=7.3.0
 gTTS>=2.5.1
 
 # Web UI

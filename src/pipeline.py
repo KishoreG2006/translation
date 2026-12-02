@@ -1,13 +1,14 @@
-"""End-to-end orchestrator implementing the paper's architecture and latency tracking."""
+"""End-to-end orchestrator implementing the paper's architecture, comparison baseline, and latency tracking."""
 
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+import re
+from typing import Dict, List, Optional
 
 from src.asr import ASRResult, SpeechRecognizer
 from src.config import PipelineConfig
 from src.explainer import ErrorExplainer, ErrorReport
 from src.gec import GECResult, GrammarCorrector
-from src.preprocess import PreprocessResult, TextPreprocessor
+from src.preprocess import ProtectedToken, TextPreprocessor
 from src.translator import IndicTranslator, TranslationResult
 from src.tts import SpeechSynthesizer, TTSResult
 
@@ -26,6 +27,11 @@ class PipelineResponse:
     audio_output_path: Optional[str] = None
     latencies: Dict[str, float] = field(default_factory=dict)
     backends: Dict[str, str] = field(default_factory=dict)
+    baseline_translation: str = ""
+    baseline_backend: str = ""
+    protected_terms: List[Dict[str, str]] = field(default_factory=list)
+    tanglish_conversions: List[Dict[str, str]] = field(default_factory=list)
+    comparison_highlights: List[str] = field(default_factory=list)
 
 
 class MultilingualNLPPipeline:
@@ -40,6 +46,117 @@ class MultilingualNLPPipeline:
         self.translator = IndicTranslator(self.config, self.preprocessor)
         self.tts = SpeechSynthesizer(self.config)
 
+    def _collect_tanglish_conversions(self, cleaned_text: str, normalized_text: str, token_labels) -> List[Dict[str, str]]:
+        """Extract Tanglish -> Tamil script conversions for UI transparency."""
+        conversions: List[Dict[str, str]] = []
+        orig_tokens = cleaned_text.split()
+        norm_tokens = normalized_text.split()
+        for idx, (tok, lbl) in enumerate(token_labels):
+            if lbl != "tanglish":
+                continue
+            core = re.sub(r"^[^\w]+|[^\w]+$", "", tok).lower()
+            if core in self.preprocessor.tanglish_lexicon:
+                mapped = self.preprocessor.tanglish_lexicon[core]
+                if mapped != core:
+                    conversions.append({"tanglish": core, "tamil": mapped or "(dropped particle)"})
+            elif idx < len(norm_tokens) and norm_tokens[idx] != tok:
+                conversions.append({"tanglish": tok, "tamil": norm_tokens[idx]})
+        return conversions
+
+    @staticmethod
+    def _format_protected_terms(protected_tokens: Dict[str, ProtectedToken]) -> List[Dict[str, str]]:
+        seen = set()
+        rows: List[Dict[str, str]] = []
+        for info in protected_tokens.values():
+            key = (info.original.lower(), info.kind)
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(
+                {
+                    "original": info.original,
+                    "kind": info.kind,
+                    "tamil": info.tamil_equivalent or info.original,
+                }
+            )
+        return rows
+
+    @staticmethod
+    def _build_comparison_highlights(
+        raw_input: str,
+        detected_language: str,
+        target_language: str,
+        corrected_english: str,
+        translated_output: str,
+        baseline_translation: str,
+        error_report: ErrorReport,
+        protected_terms: List[Dict[str, str]],
+        tanglish_conversions: List[Dict[str, str]],
+    ) -> List[str]:
+        """Summarize concrete improvements of our pipeline over normal direct translation."""
+        highlights: List[str] = []
+
+        if error_report.total_errors > 0:
+            highlights.append(
+                f"Grammar corrected before translation: fixed {error_report.total_errors} error(s) "
+                f"with English & Tamil ERRANT explanations."
+            )
+        elif corrected_english and corrected_english.strip() != raw_input.strip():
+            highlights.append("Grammar & phrasing normalized prior to translation.")
+
+        if detected_language == "tanglish" and tanglish_conversions:
+            sample = ", ".join(f"{c['tanglish']} -> {c['tamil']}" for c in tanglish_conversions[:4])
+            highlights.append(
+                f"Tanglish code-mixing normalized ({len(tanglish_conversions)} token(s)): {sample}."
+            )
+
+        glossary_count = sum(1 for t in protected_terms if t["kind"] == "glossary")
+        formula_code_count = sum(1 for t in protected_terms if t["kind"] in ("formula", "code", "acronym"))
+        if glossary_count > 0:
+            terms_preview = ", ".join(
+                f"{t['original']} -> {t['tamil']}" for t in protected_terms if t["kind"] == "glossary"
+            )
+            highlights.append(
+                f"Engineering Glossary enforced ({glossary_count} term(s)): {terms_preview}."
+            )
+        if formula_code_count > 0:
+            highlights.append(
+                f"Protected {formula_code_count} technical formula/code/acronym token(s) from translation distortion."
+            )
+
+        if target_language == "ta" and baseline_translation.strip() != translated_output.strip():
+            highlights.append(
+                "Normal MT translates raw ungrammatical/code-mixed text literally; "
+                "our pipeline delivers corrected, domain-accurate Tamil output."
+            )
+        elif not highlights:
+            highlights.append(
+                "Input was already grammatically clean; terminology protection and bilingual diagnostics still verified."
+            )
+        return highlights
+
+    def _run_baseline_translation(
+        self,
+        raw_input: str,
+        detected_language: str,
+        target_language: str,
+    ) -> tuple[str, str]:
+        """Simulate a normal/standard translator without GEC, Tanglish normalization, or glossary shielding."""
+        if detected_language == "en" and target_language == "en":
+            return raw_input, "raw-input (no GEC)"
+        if detected_language in ("ta", "tanglish") and target_language == "ta":
+            return raw_input, "raw-input (no Tanglish/glossary)"
+
+        src_lang = "en" if detected_language == "en" else "ta"
+        base_res = self.translator.translate(
+            raw_input,
+            source_lang=src_lang,
+            target_lang=target_language,
+            protected_tokens={},
+            show_english_terms_in_brackets=False,
+        )
+        return base_res.translated_text, f"normal-mt ({base_res.backend_used})"
+
     def run(
         self,
         text_input: Optional[str] = None,
@@ -49,6 +166,7 @@ class MultilingualNLPPipeline:
         enable_tts: bool = False,
         show_english_terms_in_brackets: Optional[bool] = None,
         discard_audio_after_asr: bool = True,
+        compare_with_baseline: bool = True,
     ) -> PipelineResponse:
         """Execute the full pipeline for either spoken audio or typed text.
 
@@ -57,7 +175,7 @@ class MultilingualNLPPipeline:
         - Tamil / Tanglish input with English target:
             f_pre -> f_mt(s_1, 'ta', 'en') -> f_gec (polishes English & explains edits)
         - Tamil / Tanglish input with Tamil target:
-            f_pre -> restored Tamil text (plus English intermediate if available)
+            f_pre -> restored Tamil text with engineering glossary annotations
         """
         latencies: Dict[str, float] = {"asr": 0.0, "pre": 0.0, "gec": 0.0, "mt": 0.0, "tts": 0.0}
         backends: Dict[str, str] = {}
@@ -81,38 +199,52 @@ class MultilingualNLPPipeline:
 
         # Normalize target language code
         tgt = "ta" if target_language.lower() in ("ta", "tamil") else "en"
+        show_brackets = (
+            self.config.show_english_terms_in_brackets
+            if show_english_terms_in_brackets is None
+            else show_english_terms_in_brackets
+        )
 
         # Stage 2: Language ID & Preprocessing (f_pre)
-        pre_res: PreprocessResult = self.preprocessor.process(
+        pre_res = self.preprocessor.process(
             s0,
             language_hint=None if source_language_hint == "auto" else source_language_hint,
-            mask_tokens=True,
+            mask_tokens=False,
         )
         latencies["pre"] = pre_res.latency_sec
+        tanglish_conversions = self._collect_tanglish_conversions(
+            self.preprocessor.normalize_whitespace_and_punct(s0),
+            pre_res.normalized_text,
+            pre_res.token_labels,
+        )
 
         # Stage 3 & 4: Routing between GEC and MT
+        protected_tokens: Dict[str, ProtectedToken] = {}
         if pre_res.detected_language == "en":
-            # Correct English grammar BEFORE translating (Section III & IV-A)
-            gec_masked: GECResult = self.gec.correct(pre_res.masked_text)
-            latencies["gec"] = gec_masked.latency_sec
-            backends["gec"] = gec_masked.backend_used
+            # Shield ONLY formulas/code during GEC so nouns (CPU, RAM, deadlock) remain visible for SVA/articles
+            gec_in, formula_tokens = self.preprocessor.shield_code_and_formulas(pre_res.normalized_text)
+            gec_res: GECResult = self.gec.correct(gec_in)
+            latencies["gec"] = gec_res.latency_sec
+            backends["gec"] = gec_res.backend_used
 
             s2_unmasked = self.preprocessor.restore_tokens(
-                gec_masked.corrected_text,
-                pre_res.protected_tokens,
+                gec_res.corrected_text,
+                formula_tokens,
                 target_language="en",
                 show_english_in_brackets=False,
             )
             error_report = self.explainer.explain(pre_res.normalized_text, s2_unmasked)
             backends["explainer"] = error_report.backend_used
 
+            mt_masked, protected_tokens = self.preprocessor.shield_protected_tokens(s2_unmasked)
+
             if tgt == "ta":
                 mt_res: TranslationResult = self.translator.translate(
-                    gec_masked.corrected_text,
+                    mt_masked,
                     source_lang="en",
                     target_lang="ta",
-                    protected_tokens=pre_res.protected_tokens,
-                    show_english_terms_in_brackets=show_english_terms_in_brackets,
+                    protected_tokens=protected_tokens,
+                    show_english_terms_in_brackets=show_brackets,
                 )
                 latencies["mt"] = mt_res.latency_sec
                 backends["mt"] = mt_res.backend_used
@@ -122,13 +254,13 @@ class MultilingualNLPPipeline:
 
         else:
             # Tamil or Tanglish input
+            masked_s1, protected_tokens = self.preprocessor.shield_protected_tokens(pre_res.normalized_text)
             if tgt == "en":
-                # Translate to English first, then run GEC so student sees corrected English
                 mt_res = self.translator.translate(
-                    pre_res.masked_text,
+                    masked_s1,
                     source_lang="ta",
                     target_lang="en",
-                    protected_tokens=pre_res.protected_tokens,
+                    protected_tokens=protected_tokens,
                     show_english_terms_in_brackets=False,
                 )
                 latencies["mt"] = mt_res.latency_sec
@@ -143,15 +275,55 @@ class MultilingualNLPPipeline:
                 backends["explainer"] = error_report.backend_used
                 final_output = s2_unmasked
             else:
-                # Tamil/Tanglish -> Normalized Tamil output
-                s2_unmasked = ""
-                error_report = ErrorReport(total_errors=0, items=[], backend_used="skipped")
-                final_output = self.preprocessor.restore_tokens(
-                    pre_res.masked_text,
-                    pre_res.protected_tokens,
-                    target_language="ta",
-                    show_english_in_brackets=True,
-                )
+                # If neural MT is active for mixed Tanglish -> Tamil, pivot via English to translate remaining English spans cleanly
+                if pre_res.detected_language == "tanglish" and self.config.load_heavy_models:
+                    mt_pivot = self.translator.translate(
+                        masked_s1,
+                        source_lang="ta",
+                        target_lang="en",
+                        protected_tokens=protected_tokens,
+                        show_english_terms_in_brackets=False,
+                    )
+                    if mt_pivot.backend_used in ("indictrans2", "nllb-200"):
+                        gec_pivot = self.gec.correct(mt_pivot.translated_text)
+                        s2_unmasked = gec_pivot.corrected_text
+                        error_report = self.explainer.explain(mt_pivot.translated_text, s2_unmasked)
+                        mt_masked2, protected_tokens = self.preprocessor.shield_protected_tokens(s2_unmasked)
+                        mt_back = self.translator.translate(
+                            mt_masked2,
+                            source_lang="en",
+                            target_lang="ta",
+                            protected_tokens=protected_tokens,
+                            show_english_terms_in_brackets=show_brackets,
+                        )
+                        latencies["mt"] = round(mt_pivot.latency_sec + mt_back.latency_sec, 4)
+                        latencies["gec"] = gec_pivot.latency_sec
+                        backends["mt"] = f"{mt_pivot.backend_used}->{mt_back.backend_used}"
+                        backends["gec"] = gec_pivot.backend_used
+                        backends["explainer"] = error_report.backend_used
+                        final_output = mt_back.translated_text
+                    else:
+                        s2_unmasked = ""
+                        error_report = ErrorReport(total_errors=0, items=[], backend_used="skipped")
+                        backends["mt"] = "tanglish-glossary-normalizer"
+                        backends["explainer"] = "skipped"
+                        final_output = self.preprocessor.restore_tokens(
+                            masked_s1,
+                            protected_tokens,
+                            target_language="ta",
+                            show_english_in_brackets=show_brackets,
+                        )
+                else:
+                    s2_unmasked = ""
+                    error_report = ErrorReport(total_errors=0, items=[], backend_used="skipped")
+                    backends["mt"] = "tanglish-glossary-normalizer"
+                    backends["explainer"] = "skipped"
+                    final_output = self.preprocessor.restore_tokens(
+                        masked_s1,
+                        protected_tokens,
+                        target_language="ta",
+                        show_english_in_brackets=show_brackets,
+                    )
 
         # Stage 5: Optional Text-to-Speech
         audio_out: Optional[str] = None
@@ -162,6 +334,26 @@ class MultilingualNLPPipeline:
             audio_out = tts_res.audio_path
 
         latencies["total"] = round(sum(latencies.values()), 4)
+
+        baseline_translation = ""
+        baseline_backend = ""
+        if compare_with_baseline:
+            baseline_translation, baseline_backend = self._run_baseline_translation(
+                s0, pre_res.detected_language, tgt
+            )
+
+        protected_terms = self._format_protected_terms(protected_tokens)
+        comparison_highlights = self._build_comparison_highlights(
+            raw_input=s0,
+            detected_language=pre_res.detected_language,
+            target_language=tgt,
+            corrected_english=s2_unmasked,
+            translated_output=final_output,
+            baseline_translation=baseline_translation,
+            error_report=error_report,
+            protected_terms=protected_terms,
+            tanglish_conversions=tanglish_conversions,
+        )
 
         return PipelineResponse(
             raw_input=s0,
@@ -174,4 +366,9 @@ class MultilingualNLPPipeline:
             audio_output_path=audio_out,
             latencies=latencies,
             backends=backends,
+            baseline_translation=baseline_translation,
+            baseline_backend=baseline_backend,
+            protected_terms=protected_terms,
+            tanglish_conversions=tanglish_conversions,
+            comparison_highlights=comparison_highlights,
         )

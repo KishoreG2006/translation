@@ -123,9 +123,10 @@ class ErrorExplainer:
                 )
             return ErrorReport(total_errors=len(items), items=items, backend_used="errant")
 
-        # Token-level difflib alignment fallback
-        orig_tokens = original.split()
-        corr_tokens = corrected.split()
+        # Token-level difflib alignment fallback (splitting punctuation separately)
+        import re
+        orig_tokens = re.findall(r"\w+(?:'\w+)?|[^\w\s]", original)
+        corr_tokens = re.findall(r"\w+(?:'\w+)?|[^\w\s]", corrected)
         matcher = difflib.SequenceMatcher(None, orig_tokens, corr_tokens)
         for tag, i1, i2, j1, j2 in matcher.get_opcodes():
             if tag == "equal":

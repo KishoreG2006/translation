@@ -123,7 +123,12 @@ def evaluate_dataset(dataset_path: Path, load_heavy_models: bool = True) -> Dict
 
     for src in sources:
         # Full pipeline (with GEC before MT)
-        res_full = pipeline.run(text_input=src, target_language="ta", enable_tts=False)
+        res_full = pipeline.run(
+            text_input=src,
+            target_language="ta",
+            enable_tts=False,
+            compare_with_baseline=False,
+        )
         corrected_sentences.append(res_full.corrected_english)
         mt_on_corrected.append(res_full.translated_output)
         latencies.append(res_full.latencies["total"])

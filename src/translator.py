@@ -1,11 +1,15 @@
-"""English <-> Tamil machine translation module using IndicTrans2 + glossary restoration."""
+"""English <-> Tamil machine translation module using IndicTrans2 with NLLB-200 fallback and glossary restoration."""
 
 from dataclasses import dataclass
+import logging
+import re
 import time
 from typing import Dict, Optional, Tuple
 
 from src.config import PipelineConfig
 from src.preprocess import ProtectedToken, TextPreprocessor
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -21,17 +25,19 @@ class TranslationResult:
 
 
 class IndicTranslator:
-    """Translates between English and Tamil using IndicTrans2 with glossary protection."""
+    """Translates between English and Tamil using IndicTrans2 (or NLLB-200 fallback) + glossary."""
 
     LANG_TAGS = {"en": "eng_Latn", "ta": "tam_Taml"}
+    SENTINEL_RE = re.compile(r"<(?:extra_id|exact_output)_\d+>", re.IGNORECASE)
 
     def __init__(self, config: PipelineConfig, preprocessor: TextPreprocessor):
         self.config = config
         self.preprocessor = preprocessor
-        self._models: Dict[str, Tuple[object, object, object]] = {}
+        self._models: Dict[str, Tuple[str, object, object, Optional[object]]] = {}
         self._unavailable_directions = set()
+        self.last_error: Optional[str] = None
 
-    def _load_direction(self, direction: str) -> Optional[Tuple[object, object, object]]:
+    def _load_direction(self, direction: str) -> Optional[Tuple[str, object, object, Optional[object]]]:
         if direction in self._models:
             return self._models[direction]
         if direction in self._unavailable_directions or not self.config.load_heavy_models:
@@ -40,8 +46,9 @@ class IndicTranslator:
         model_name = (
             self.config.mt_en_ta_model if direction == "en-ta" else self.config.mt_ta_en_model
         )
+
+        # 1. Try IndicTrans2 first
         try:
-            import torch
             from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
             from IndicTransToolkit import IndicProcessor
 
@@ -50,11 +57,81 @@ class IndicTranslator:
             model = model.to(self.config.device)
             model.eval()
             ip = IndicProcessor(inference=True)
-            self._models[direction] = (tokenizer, model, ip)
+            self._models[direction] = ("indictrans2", tokenizer, model, ip)
             return self._models[direction]
-        except Exception:
+        except Exception as exc:
+            self.last_error = f"IndicTrans2 load failed ({model_name}): {exc}"
+            logger.warning(self.last_error)
+
+        # 2. Secondary neural MT fallback: NLLB-200 (native transformers, no trust_remote_code)
+        try:
+            from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+
+            fb_name = self.config.mt_fallback_model
+            tokenizer = AutoTokenizer.from_pretrained(fb_name)
+            model = AutoModelForSeq2SeqLM.from_pretrained(fb_name).to(self.config.device)
+            model.eval()
+            self._models[direction] = ("nllb-200", tokenizer, model, None)
+            return self._models[direction]
+        except Exception as exc:
+            self.last_error = f"{self.last_error} | NLLB fallback failed: {exc}"
+            logger.warning(self.last_error)
             self._unavailable_directions.add(direction)
             return None
+
+    def _run_model(
+        self,
+        bundle: Tuple[str, object, object, Optional[object]],
+        text: str,
+        source_lang: str,
+        target_lang: str,
+    ) -> Tuple[str, str]:
+        import torch
+
+        backend, tokenizer, model, ip = bundle
+        src_tag = self.LANG_TAGS[source_lang]
+        tgt_tag = self.LANG_TAGS[target_lang]
+
+        if backend == "indictrans2" and ip is not None:
+            batch = ip.preprocess_batch([text], src_lang=src_tag, tgt_lang=tgt_tag)
+            inputs = tokenizer(
+                batch,
+                truncation=True,
+                padding="longest",
+                return_tensors="pt",
+                return_attention_mask=True,
+            ).to(self.config.device)
+
+            with torch.no_grad():
+                generated = model.generate(
+                    **inputs,
+                    use_cache=True,
+                    min_length=0,
+                    max_length=256,
+                    num_beams=5,
+                    num_return_sequences=1,
+                )
+
+            decoded = tokenizer.batch_decode(
+                generated.detach().cpu().tolist(),
+                skip_special_tokens=True,
+                clean_up_tokenization_spaces=True,
+            )
+            return ip.postprocess_batch(decoded, lang=tgt_tag)[0], "indictrans2"
+
+        # NLLB-200 native inference
+        tokenizer.src_lang = src_tag
+        inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=256).to(self.config.device)
+        forced_bos_id = tokenizer.convert_tokens_to_ids(tgt_tag)
+        with torch.no_grad():
+            generated = model.generate(
+                **inputs,
+                forced_bos_token_id=forced_bos_id,
+                max_new_tokens=256,
+                num_beams=4,
+            )
+        decoded = tokenizer.batch_decode(generated, skip_special_tokens=True)[0]
+        return decoded.strip(), "nllb-200"
 
     def translate(
         self,
@@ -90,41 +167,41 @@ class IndicTranslator:
         bundle = self._load_direction(direction)
 
         if bundle is not None:
-            import torch
+            try:
+                raw_translation, backend = self._run_model(bundle, text, source_lang, target_lang)
+            except Exception as exc:
+                # Runtime generation failure (e.g. IndicTrans2 + newer transformers incompatibility) -> try NLLB fallback
+                failed_backend = bundle[0]
+                self.last_error = f"{failed_backend} inference failed: {exc}"
+                logger.warning(self.last_error)
+                if failed_backend == "indictrans2":
+                    self._models.pop(direction, None)
+                    try:
+                        from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+                        fb_name = self.config.mt_fallback_model
+                        tokenizer = AutoTokenizer.from_pretrained(fb_name)
+                        model = AutoModelForSeq2SeqLM.from_pretrained(fb_name).to(self.config.device)
+                        model.eval()
+                        self._models[direction] = ("nllb-200", tokenizer, model, None)
+                        raw_translation, backend = self._run_model(
+                            self._models[direction], text, source_lang, target_lang
+                        )
+                    except Exception as fb_exc:
+                        self.last_error = f"{self.last_error} | NLLB runtime fallback failed: {fb_exc}"
+                        self._unavailable_directions.add(direction)
+                        raw_translation = text
+                        backend = "glossary-only-fallback"
+                else:
+                    self._unavailable_directions.add(direction)
+                    raw_translation = text
+                    backend = "glossary-only-fallback"
 
-            tokenizer, model, ip = bundle
-            src_tag = self.LANG_TAGS[source_lang]
-            tgt_tag = self.LANG_TAGS[target_lang]
-
-            batch = ip.preprocess_batch([text], src_lang=src_tag, tgt_lang=tgt_tag)
-            inputs = tokenizer(
-                batch,
-                truncation=True,
-                padding="longest",
-                return_tensors="pt",
-                return_attention_mask=True,
-            ).to(self.config.device)
-
-            with torch.no_grad():
-                generated = model.generate(
-                    **inputs,
-                    use_cache=True,
-                    min_length=0,
-                    max_length=256,
-                    num_beams=5,
-                    num_return_sequences=1,
-                )
-
-            with tokenizer.as_target_tokenizer():
-                decoded = tokenizer.batch_decode(
-                    generated.detach().cpu().tolist(),
-                    skip_special_tokens=True,
-                    clean_up_tokenization_spaces=True,
-                )
-            raw_translation = ip.postprocess_batch(decoded, lang=tgt_tag)[0]
-            backend = "indictrans2"
+            if self.SENTINEL_RE.search(raw_translation):
+                raw_translation = self.SENTINEL_RE.sub("", raw_translation).strip()
+            if not raw_translation.strip():
+                raw_translation = text
+                backend = f"{backend}->glossary-only-fallback"
         else:
-            # Lightweight placeholder fallback when IndicTrans2 is not loaded locally
             raw_translation = text
             backend = "glossary-only-fallback"
 

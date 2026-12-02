@@ -1,11 +1,14 @@
-"""Speech recognition module (Whisper local/cloud + Groq free API fallback)."""
+"""Speech recognition module (Groq Whisper + local faster-whisper / openai-whisper / transformers fallback)."""
 
 from dataclasses import dataclass
+import logging
 import os
 import time
-from typing import Optional
+from typing import List, Optional, Tuple
 
 from src.config import PipelineConfig
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -19,70 +22,152 @@ class ASRResult:
 
 
 class SpeechRecognizer:
-    """Transcribes speech to text using Whisper or Groq's Whisper API."""
+    """Transcribes speech to text using Whisper (with automatic multi-backend fallback)."""
 
     def __init__(self, config: PipelineConfig):
         self.config = config
-        self._model = None
-        self._backend: Optional[str] = None
+        self._models: dict = {}
+        self.last_error: Optional[str] = None
 
-    def _resolve_backend(self) -> str:
-        if self._backend is not None:
-            return self._backend
-
+    def _candidate_backends(self) -> List[str]:
         pref = self.config.whisper_backend
+        candidates: List[str] = []
+
         if pref == "groq" or (pref == "auto" and self.config.groq_api_key):
-            self._backend = "groq"
-            return self._backend
+            candidates.append("groq")
 
         if not self.config.load_heavy_models:
-            self._backend = "disabled"
-            return self._backend
+            return candidates
 
-        for name, module_name in [
-            ("faster-whisper", "faster_whisper"),
-            ("openai-whisper", "whisper"),
-            ("transformers", "transformers"),
-        ]:
-            if pref in ("auto", name):
+        local_order = ["faster-whisper", "openai-whisper", "transformers"]
+        for name in local_order:
+            if pref in ("auto", name) and name not in candidates:
+                candidates.append(name)
+
+        # If user explicitly picked one local backend, still keep others as safety fallbacks
+        if pref in local_order:
+            for name in local_order:
+                if name not in candidates:
+                    candidates.append(name)
+
+        return candidates
+
+    @staticmethod
+    def _load_audio_16k_mono(audio_path: str):
+        """Decode audio to 16 kHz mono float32 numpy array without requiring system ffmpeg when possible."""
+        import numpy as np
+
+        # 1. Try soundfile (fast, zero-ffmpeg for WAV/FLAC/OGG)
+        try:
+            import soundfile as sf
+
+            data, sr = sf.read(audio_path, dtype="float32", always_2d=False)
+            if getattr(data, "ndim", 1) > 1:
+                data = np.mean(data, axis=1)
+            if sr != 16000:
                 try:
-                    __import__(module_name)
-                    self._backend = name
-                    return self._backend
-                except ImportError:
-                    continue
+                    import librosa
+                    data = librosa.resample(data, orig_sr=sr, target_sr=16000)
+                except Exception:
+                    # Simple linear resampling fallback if librosa is unavailable
+                    ratio = 16000 / float(sr)
+                    new_len = max(1, int(round(len(data) * ratio)))
+                    x_old = np.linspace(0, 1, num=len(data), endpoint=False)
+                    x_new = np.linspace(0, 1, num=new_len, endpoint=False)
+                    data = np.interp(x_new, x_old, data).astype(np.float32)
+            return data.astype(np.float32), 16000
+        except Exception:
+            pass
 
-        self._backend = "unavailable"
-        return self._backend
+        # 2. Try librosa (handles mp3/m4a/webm when audioread/ffmpeg is present)
+        try:
+            import librosa
+            data, _ = librosa.load(audio_path, sr=16000, mono=True)
+            return data.astype(np.float32), 16000
+        except Exception:
+            return None, None
 
-    def _load_local_model(self, backend: str):
-        if self._model is not None:
-            return self._model
-
-        if backend == "faster-whisper":
+    def _get_faster_whisper(self, device: str):
+        key = f"faster-whisper:{device}"
+        if key not in self._models:
             from faster_whisper import WhisperModel
-            compute_type = "float16" if self.config.device == "cuda" else "int8"
-            self._model = WhisperModel(
+            compute_type = "float16" if device == "cuda" else "int8"
+            self._models[key] = WhisperModel(
                 self.config.whisper_model_size,
-                device=self.config.device,
+                device=device,
                 compute_type=compute_type,
             )
-        elif backend == "openai-whisper":
+        return self._models[key]
+
+    def _get_openai_whisper(self):
+        if "openai-whisper" not in self._models:
             import whisper
-            self._model = whisper.load_model(
+            self._models["openai-whisper"] = whisper.load_model(
                 self.config.whisper_model_size,
                 device=self.config.device,
             )
-        elif backend == "transformers":
+        return self._models["openai-whisper"]
+
+    def _get_transformers_pipe(self):
+        if "transformers" not in self._models:
             from transformers import pipeline
             device_idx = 0 if self.config.device == "cuda" else -1
             model_id = f"openai/whisper-{self.config.whisper_model_size}"
-            self._model = pipeline(
+            self._models["transformers"] = pipeline(
                 "automatic-speech-recognition",
                 model=model_id,
                 device=device_idx,
             )
-        return self._model
+        return self._models["transformers"]
+
+    def _run_backend(
+        self,
+        backend: str,
+        audio_path: str,
+        lang: Optional[str],
+    ) -> Tuple[str, str]:
+        if backend == "groq":
+            from groq import Groq
+            client = Groq(api_key=self.config.groq_api_key)
+            with open(audio_path, "rb") as audio_file:
+                kwargs = {"file": (os.path.basename(audio_path), audio_file), "model": "whisper-large-v3"}
+                if lang:
+                    kwargs["language"] = lang
+                resp = client.audio.transcriptions.create(**kwargs)
+            return (resp.text or "").strip(), (lang or "en")
+
+        if backend == "faster-whisper":
+            # Try configured device first; if CUDA/cuDNN fails on Colab, retry on CPU int8
+            try:
+                model = self._get_faster_whisper(self.config.device)
+                segments, info = model.transcribe(audio_path, language=lang, vad_filter=True)
+                text = " ".join(seg.text.strip() for seg in segments).strip()
+                return text, (getattr(info, "language", None) or lang or "en")
+            except Exception as cuda_exc:
+                if self.config.device != "cpu":
+                    logger.warning("faster-whisper failed on %s (%s); retrying on CPU.", self.config.device, cuda_exc)
+                    model = self._get_faster_whisper("cpu")
+                    segments, info = model.transcribe(audio_path, language=lang, vad_filter=True)
+                    text = " ".join(seg.text.strip() for seg in segments).strip()
+                    return text, (getattr(info, "language", None) or lang or "en")
+                raise
+
+        if backend == "openai-whisper":
+            model = self._get_openai_whisper()
+            audio_arr, _ = self._load_audio_16k_mono(audio_path)
+            audio_input = audio_arr if audio_arr is not None else audio_path
+            result = model.transcribe(audio_input, language=lang)
+            return result.get("text", "").strip(), result.get("language", lang or "en")
+
+        if backend == "transformers":
+            pipe = self._get_transformers_pipe()
+            audio_arr, sr = self._load_audio_16k_mono(audio_path)
+            pipe_input = {"array": audio_arr, "sampling_rate": sr} if audio_arr is not None else audio_path
+            gen_kwargs = {"language": lang} if lang else {}
+            result = pipe(pipe_input, generate_kwargs=gen_kwargs) if gen_kwargs else pipe(pipe_input)
+            return result.get("text", "").strip(), (lang or "en")
+
+        raise RuntimeError(f"Unsupported ASR backend: {backend}")
 
     def transcribe(
         self,
@@ -90,54 +175,55 @@ class SpeechRecognizer:
         language_hint: Optional[str] = None,
         discard_audio_after: bool = False,
     ) -> ASRResult:
-        """Transcribe an audio file (resampled to 16 kHz mono when needed).
-
-        Args:
-            audio_path: Path to recorded or uploaded audio file.
-            language_hint: 'en', 'ta', or None/auto for automatic detection.
-            discard_audio_after: If True, removes temporary audio file after transcription
-                to adhere to privacy guidelines.
-        """
+        """Transcribe an audio file (resampled to 16 kHz mono when needed)."""
         start = time.perf_counter()
-        backend = self._resolve_backend()
-        lang = None if language_hint in (None, "", "auto", "Auto") else language_hint.lower()
-        if lang in ("english", "en"):
-            lang = "en"
-        elif lang in ("tamil", "ta", "tanglish"):
-            lang = "ta" if lang == "tamil" else None
+        if not audio_path or not os.path.exists(audio_path):
+            raise FileNotFoundError(
+                "Audio file not found or already cleared. Please record or upload the audio again."
+            )
 
+        raw_lang = None if language_hint in (None, "", "auto", "Auto") else language_hint.lower()
+        lang: Optional[str] = None
+        if raw_lang in ("english", "en"):
+            lang = "en"
+        elif raw_lang in ("tamil", "ta"):
+            lang = "ta"
+        # For 'tanglish', keep lang=None so Whisper auto-detects code-switched speech
+
+        candidates = self._candidate_backends()
+        if not candidates:
+            raise RuntimeError(
+                "Voice input is disabled in dry-run mode (--dry-run) or no Whisper backend is configured. "
+                "Run without --dry-run, or set GROQ_API_KEY for cloud Whisper ASR."
+            )
+
+        errors: List[str] = []
         text = ""
         detected_lang = lang or "en"
+        used_backend = ""
 
         try:
-            if backend == "groq":
-                from groq import Groq
-                client = Groq(api_key=self.config.groq_api_key)
-                with open(audio_path, "rb") as audio_file:
-                    kwargs = {"file": (os.path.basename(audio_path), audio_file), "model": "whisper-large-v3"}
-                    if lang:
-                        kwargs["language"] = lang
-                    resp = client.audio.transcriptions.create(**kwargs)
-                text = (resp.text or "").strip()
-            elif backend == "faster-whisper":
-                model = self._load_local_model(backend)
-                segments, info = model.transcribe(audio_path, language=lang, vad_filter=True)
-                text = " ".join(seg.text.strip() for seg in segments).strip()
-                detected_lang = info.language or detected_lang
-            elif backend == "openai-whisper":
-                model = self._load_local_model(backend)
-                result = model.transcribe(audio_path, language=lang)
-                text = result.get("text", "").strip()
-                detected_lang = result.get("language", detected_lang)
-            elif backend == "transformers":
-                pipe = self._load_local_model(backend)
-                gen_kwargs = {"language": lang} if lang else {}
-                result = pipe(audio_path, generate_kwargs=gen_kwargs)
-                text = result.get("text", "").strip()
-            else:
+            for backend in candidates:
+                try:
+                    text, detected_lang = self._run_backend(backend, audio_path, lang)
+                    used_backend = backend
+                    if text:
+                        break
+                except Exception as exc:
+                    errors.append(f"{backend}: {exc}")
+                    logger.warning("ASR backend '%s' failed: %s", backend, exc)
+
+            if not used_backend:
+                self.last_error = " | ".join(errors)
                 raise RuntimeError(
-                    "No Whisper ASR backend available. Install 'faster-whisper'/'openai-whisper' "
-                    "or set GROQ_API_KEY for free cloud Whisper inference."
+                    "All Whisper ASR backends failed. "
+                    "Install 'openai-whisper' / 'faster-whisper' (and ffmpeg) or set GROQ_API_KEY. "
+                    f"Details: {self.last_error}"
+                )
+
+            if not text.strip():
+                raise RuntimeError(
+                    "No speech could be recognized from the audio. Please speak clearly or upload a clearer clip."
                 )
         finally:
             if discard_audio_after and audio_path and os.path.exists(audio_path):
@@ -151,5 +237,5 @@ class SpeechRecognizer:
             text=text,
             detected_language=detected_lang,
             latency_sec=round(latency, 4),
-            backend_used=backend,
+            backend_used=used_backend,
         )

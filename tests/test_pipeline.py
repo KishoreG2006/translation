@@ -1,10 +1,11 @@
-"""Unit tests for preprocessing, routing, error explanation, and evaluation metrics."""
+"""Unit tests for preprocessing, routing, sentinel guards, baseline comparison, and evaluation metrics."""
 
 import unittest
 
 from src.config import PipelineConfig
 from src.evaluate import compute_correction_gain, compute_f05, compute_term_accuracy, compute_wer
 from src.pipeline import MultilingualNLPPipeline
+from src.preprocess import ProtectedToken
 
 
 class TestMultilingualPipeline(unittest.TestCase):
@@ -27,7 +28,7 @@ class TestMultilingualPipeline(unittest.TestCase):
     def test_token_shielding_and_restoration(self):
         text = "CPU uses cache and O(n log n) algorithm."
         pre = self.pipeline.preprocessor.process(text)
-        self.assertIn("__TERM_", pre.masked_text)
+        self.assertIn("XTERM", pre.masked_text)
         self.assertNotIn("algorithm", pre.masked_text.lower())
 
         restored_ta = self.pipeline.preprocessor.restore_tokens(
@@ -39,6 +40,19 @@ class TestMultilingualPipeline(unittest.TestCase):
         self.assertIn("மையச் செயலகம் (CPU)", restored_ta)
         self.assertIn("வழிமுறை (algorithm)", restored_ta)
         self.assertIn("O(n log n)", restored_ta)
+
+    def test_restore_tokens_handles_legacy_placeholders_and_backslashes(self):
+        tokens = {
+            "__TERM_0__": ProtectedToken(
+                placeholder="__TERM_0__",
+                original=r"$\alpha + \beta$",
+                kind="formula",
+            )
+        }
+        restored = self.pipeline.preprocessor.restore_tokens(
+            "Use __TERM_0__ here.", tokens, target_language="ta"
+        )
+        self.assertIn(r"$\alpha + \beta$", restored)
 
     def test_english_pipeline_correction_and_bilingual_explanation(self):
         res = self.pipeline.run(
@@ -56,7 +70,22 @@ class TestMultilingualPipeline(unittest.TestCase):
         self.assertTrue(len(first_err.explanation_en) > 0)
         self.assertTrue(len(first_err.explanation_ta) > 0)
 
-    def test_tanglish_to_english_routing(self):
+    def test_english_glossary_terms_still_corrected_before_translation(self):
+        res = self.pipeline.run(
+            text_input="CPU execute the instruction which is stored in RAM.",
+            target_language="ta",
+            enable_tts=False,
+        )
+        self.assertEqual(
+            res.corrected_english,
+            "The CPU executes the instruction which is stored in RAM.",
+        )
+        self.assertIn("மையச் செயலகம் (CPU)", res.translated_output)
+        self.assertIn("தற்காலிக நினைவகம் (RAM)", res.translated_output)
+        self.assertNotEqual(res.baseline_translation, res.translated_output)
+        self.assertTrue(len(res.comparison_highlights) > 0)
+
+    def test_tanglish_to_english_and_tamil_routing(self):
         res_en = self.pipeline.run(
             text_input="Deadlock enna? explain pannunga",
             target_language="en",
@@ -65,6 +94,7 @@ class TestMultilingualPipeline(unittest.TestCase):
         self.assertEqual(res_en.detected_language, "tanglish")
         self.assertIn("என்ன", res_en.preprocessed_text)
         self.assertIn("Deadlock", res_en.translated_output)
+        self.assertTrue(len(res_en.tanglish_conversions) >= 2)
 
         res_ta = self.pipeline.run(
             text_input="Deadlock enna? explain pannunga",
@@ -72,6 +102,56 @@ class TestMultilingualPipeline(unittest.TestCase):
             enable_tts=False,
         )
         self.assertIn("முட்டுக்கட்டை நிலை (Deadlock)", res_ta.translated_output)
+        self.assertNotEqual(res_ta.baseline_translation, res_ta.translated_output)
+
+    def test_gec_sentinel_guard_and_unfinetuned_mt5_protection(self):
+        gec = self.pipeline.gec
+        self.assertFalse(gec._is_valid_correction("Data structures is used.", "<extra_id_0>"))
+        self.assertFalse(gec._is_valid_correction("Data structures is used.", "<exact_output_0>"))
+        self.assertFalse(gec._is_valid_correction("This sentence has five words.", "short"))
+        self.assertTrue(
+            gec._is_valid_correction("Data structures is used.", "Data structures are used.")
+        )
+
+        mt5_cfg = PipelineConfig(gec_model_name="google/mt5-small", gec_lora_path="", load_heavy_models=False)
+        mt5_gec = MultilingualNLPPipeline(mt5_cfg).gec
+        resolved_model, _ = mt5_gec._resolve_model_and_lora()
+        self.assertEqual(resolved_model, "vennify/t5-base-grammar-correction")
+
+    def test_empty_input_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            self.pipeline.run(text_input="   ", audio_path=None)
+
+    def test_customized_english_and_tanglish_inputs(self):
+        res_en = self.pipeline.run(
+            text_input="He don't knows teh algoritm for recieve datas",
+            target_language="ta",
+            enable_tts=False,
+        )
+        self.assertIn("doesn't know", res_en.corrected_english.lower())
+        self.assertIn("the", res_en.corrected_english.lower())
+        self.assertIn("receive", res_en.corrected_english.lower())
+        self.assertIn("data", res_en.corrected_english.lower())
+        self.assertIn("வழிமுறை (algorithm)", res_en.translated_output)
+
+        res_ta = self.pipeline.run(
+            text_input="vanakkam idhu epdi aagudhu",
+            target_language="ta",
+            enable_tts=False,
+        )
+        self.assertEqual(res_ta.detected_language, "tanglish")
+        self.assertIn("வணக்கம்", res_ta.preprocessed_text)
+        self.assertIn("ஆகிறது", res_ta.preprocessed_text)
+
+    def test_asr_and_tts_graceful_handling(self):
+        with self.assertRaises(FileNotFoundError):
+            self.pipeline.asr.transcribe("nonexistent_audio_file.wav", language_hint="ta")
+
+        cleaned = self.pipeline.tts._clean_for_speech("`CPU` -> **RAM**")
+        self.assertEqual(cleaned, "CPU to RAM")
+        tts_noop = self.pipeline.tts.synthesize("   ", language="ta")
+        self.assertIsNone(tts_noop.audio_path)
+        self.assertEqual(tts_noop.backend_used, "noop")
 
     def test_evaluation_metrics(self):
         self.assertEqual(compute_wer("the cpu executes fast", "the cpu executes fast"), 0.0)
