@@ -31,6 +31,11 @@ class PipelineConfig:
     whisper_backend: str = os.getenv("WHISPER_BACKEND", "auto")  # auto | groq | faster-whisper | openai-whisper | transformers
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
 
+    # Groq LLM used to understand Tanglish / Tamil and produce English + Tamil.
+    # Check console.groq.com/docs/models if this model is ever retired.
+    groq_llm_model: str = os.getenv("GROQ_LLM_MODEL", "llama-3.3-70b-versatile")
+    use_llm_for_indic: bool = os.getenv("USE_LLM_FOR_INDIC", "1") != "0"
+
     gec_model_name: str = os.getenv("GEC_MODEL_NAME", "grammarly/coedit-large")
     gec_lora_path: str = os.getenv("GEC_LORA_PATH", "")  # Optional fine-tuned LoRA adapter path or HF repo
 
