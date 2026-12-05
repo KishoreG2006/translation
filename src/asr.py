@@ -10,6 +10,21 @@ from src.config import PipelineConfig
 
 logger = logging.getLogger(__name__)
 
+# Prompt that biases Whisper toward Tamil sentences containing English engineering words.
+TAMIL_PROMPT = (
+    "இது ஒரு engineering வகுப்பு உரையாடல். "
+    "program, array, compiler, algorithm, circuit, voltage, "
+    "resistance, CPU, RAM, deadlock, data structure போன்ற வார்த்தைகள் வரும்."
+)
+
+# Groq's verbose_json returns full language names; map them to ISO codes.
+LANG_NAME_TO_CODE = {
+    "tamil": "ta",
+    "english": "en",
+    "ta": "ta",
+    "en": "en",
+}
+
 
 @dataclass
 class ASRResult:
@@ -120,6 +135,23 @@ class SpeechRecognizer:
             )
         return self._models["transformers"]
 
+    def _faster_whisper_transcribe(self, model, audio_path: str, lang: Optional[str]) -> Tuple[str, str]:
+        segments, info = model.transcribe(
+            audio_path,
+            language=lang,
+            vad_filter=True,
+            beam_size=5,
+            temperature=0.0,
+            condition_on_previous_text=False,
+            initial_prompt=TAMIL_PROMPT if lang == "ta" else None,
+        )
+        text = " ".join(seg.text.strip() for seg in segments).strip()
+        detected = LANG_NAME_TO_CODE.get(
+            str(getattr(info, "language", None) or lang or "en").lower(),
+            str(getattr(info, "language", None) or lang or "en").lower(),
+        )
+        return text, detected
+
     def _run_backend(
         self,
         backend: str,
@@ -128,43 +160,65 @@ class SpeechRecognizer:
     ) -> Tuple[str, str]:
         if backend == "groq":
             from groq import Groq
+
             client = Groq(api_key=self.config.groq_api_key)
             with open(audio_path, "rb") as audio_file:
-                kwargs = {"file": (os.path.basename(audio_path), audio_file), "model": "whisper-large-v3"}
-                if lang:
-                    kwargs["language"] = lang
-                resp = client.audio.transcriptions.create(**kwargs)
-            return (resp.text or "").strip(), (lang or "en")
+                audio_bytes = audio_file.read()
+            kwargs = {
+                "file": (os.path.basename(audio_path), audio_bytes),
+                "model": "whisper-large-v3",
+                "temperature": 0.0,
+                "response_format": "verbose_json",
+            }
+            if lang:
+                kwargs["language"] = lang
+            if lang == "ta":
+                kwargs["prompt"] = TAMIL_PROMPT
+            resp = client.audio.transcriptions.create(**kwargs)
+            raw_detected = str(getattr(resp, "language", None) or lang or "en").lower()
+            detected = LANG_NAME_TO_CODE.get(raw_detected, raw_detected)
+            return (resp.text or "").strip(), detected
 
         if backend == "faster-whisper":
             # Try configured device first; if CUDA/cuDNN fails on Colab, retry on CPU int8
             try:
                 model = self._get_faster_whisper(self.config.device)
-                segments, info = model.transcribe(audio_path, language=lang, vad_filter=True)
-                text = " ".join(seg.text.strip() for seg in segments).strip()
-                return text, (getattr(info, "language", None) or lang or "en")
+                return self._faster_whisper_transcribe(model, audio_path, lang)
             except Exception as cuda_exc:
                 if self.config.device != "cpu":
-                    logger.warning("faster-whisper failed on %s (%s); retrying on CPU.", self.config.device, cuda_exc)
+                    logger.warning(
+                        "faster-whisper failed on %s (%s); retrying on CPU.",
+                        self.config.device,
+                        cuda_exc,
+                    )
                     model = self._get_faster_whisper("cpu")
-                    segments, info = model.transcribe(audio_path, language=lang, vad_filter=True)
-                    text = " ".join(seg.text.strip() for seg in segments).strip()
-                    return text, (getattr(info, "language", None) or lang or "en")
+                    return self._faster_whisper_transcribe(model, audio_path, lang)
                 raise
 
         if backend == "openai-whisper":
             model = self._get_openai_whisper()
             audio_arr, _ = self._load_audio_16k_mono(audio_path)
             audio_input = audio_arr if audio_arr is not None else audio_path
-            result = model.transcribe(audio_input, language=lang)
-            return result.get("text", "").strip(), result.get("language", lang or "en")
+            result = model.transcribe(
+                audio_input,
+                language=lang,
+                temperature=0.0,
+                beam_size=5,
+                condition_on_previous_text=False,
+                initial_prompt=TAMIL_PROMPT if lang == "ta" else None,
+                fp16=(self.config.device == "cuda"),
+            )
+            raw_detected = str(result.get("language", lang or "en")).lower()
+            return result.get("text", "").strip(), LANG_NAME_TO_CODE.get(raw_detected, raw_detected)
 
         if backend == "transformers":
             pipe = self._get_transformers_pipe()
             audio_arr, sr = self._load_audio_16k_mono(audio_path)
             pipe_input = {"array": audio_arr, "sampling_rate": sr} if audio_arr is not None else audio_path
-            gen_kwargs = {"language": lang} if lang else {}
-            result = pipe(pipe_input, generate_kwargs=gen_kwargs) if gen_kwargs else pipe(pipe_input)
+            gen_kwargs = {"task": "transcribe"}
+            if lang:
+                gen_kwargs["language"] = lang
+            result = pipe(pipe_input, generate_kwargs=gen_kwargs)
             return result.get("text", "").strip(), (lang or "en")
 
         raise RuntimeError(f"Unsupported ASR backend: {backend}")
@@ -186,9 +240,10 @@ class SpeechRecognizer:
         lang: Optional[str] = None
         if raw_lang in ("english", "en"):
             lang = "en"
-        elif raw_lang in ("tamil", "ta"):
+        elif raw_lang in ("tamil", "ta", "tanglish"):
+            # Tanglish speech is transcribed as Tamil (English words kept where possible).
+            # Auto-detect is unreliable for code-mixed speech, so Tamil is forced.
             lang = "ta"
-        # For 'tanglish', keep lang=None so Whisper auto-detects code-switched speech
 
         candidates = self._candidate_backends()
         if not candidates:
