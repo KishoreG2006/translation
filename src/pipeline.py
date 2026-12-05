@@ -9,6 +9,7 @@ from src.config import PipelineConfig
 from src.explainer import ErrorExplainer, ErrorReport
 from src.gec import GECResult, GrammarCorrector
 from src.preprocess import ProtectedToken, TextPreprocessor
+from src.tanglish_llm import LLMResult, TanglishLLM
 from src.translator import IndicTranslator, TranslationResult
 from src.tts import SpeechSynthesizer, TTSResult
 
@@ -45,6 +46,7 @@ class MultilingualNLPPipeline:
         self.explainer = ErrorExplainer(self.config)
         self.translator = IndicTranslator(self.config, self.preprocessor)
         self.tts = SpeechSynthesizer(self.config)
+        self.llm = TanglishLLM(self.config, list(self.preprocessor.glossary.keys()))
 
     def _collect_tanglish_conversions(self, cleaned_text: str, normalized_text: str, token_labels) -> List[Dict[str, str]]:
         """Extract Tanglish -> Tamil script conversions for UI transparency."""
@@ -170,11 +172,13 @@ class MultilingualNLPPipeline:
     ) -> PipelineResponse:
         """Execute the full pipeline for either spoken audio or typed text.
 
-        Routing follows Section IV-A of the paper:
+        Routing:
         - English input: f_pre -> f_gec (s_2) -> f_mt(s_2, 'en', l_t)
-        - Tamil / Tanglish input with English target:
+        - Tamil / Tanglish input, when a Groq key is set: an LLM reads the text and returns
+          clean English and Tamil in one step (most accurate path).
+        - Tamil / Tanglish input without the LLM (or if it fails), English target:
             f_pre -> f_mt(s_1, 'ta', 'en') -> f_gec (polishes English & explains edits)
-        - Tamil / Tanglish input with Tamil target:
+        - Tamil / Tanglish input without the LLM (or if it fails), Tamil target:
             f_pre -> restored Tamil text with engineering glossary annotations
         """
         latencies: Dict[str, float] = {"asr": 0.0, "pre": 0.0, "gec": 0.0, "mt": 0.0, "tts": 0.0}
@@ -224,9 +228,37 @@ class MultilingualNLPPipeline:
             pre_res.token_labels,
         )
 
+        # Stage 3: LLM understanding for Tamil / Tanglish (falls back to the classic path on failure)
+        llm_res: Optional[LLMResult] = None
+        if self.llm.available and (
+            source_language_hint == "tanglish" or pre_res.detected_language in ("tanglish", "ta")
+        ):
+            llm_res = self.llm.understand(s0)
+            if llm_res is not None and llm_res.detected == "english":
+                llm_res = None  # really English: use the normal English path
+
+        detected_label = pre_res.detected_language
+        if llm_res is not None:
+            detected_label = "ta" if llm_res.detected == "tamil" else "tanglish"
+
         # Stage 3 & 4: Routing between GEC and MT
         protected_tokens: Dict[str, ProtectedToken] = {}
-        if pre_res.detected_language == "en":
+        if llm_res is not None:
+            latencies["mt"] = llm_res.latency_sec
+            backends["mt"] = f"groq-llm ({llm_res.model})"
+            backends["explainer"] = "skipped"
+            s2_unmasked = llm_res.english
+            error_report = ErrorReport(total_errors=0, items=[], backend_used="groq-llm")
+            if tgt == "en":
+                final_output = llm_res.english
+            else:
+                final_output = llm_res.tamil or llm_res.english
+            try:
+                _, protected_tokens = self.preprocessor.shield_protected_tokens(llm_res.english)
+            except Exception:
+                protected_tokens = {}
+
+        elif pre_res.detected_language == "en":
             # Shield ONLY formulas/code during GEC so nouns (CPU, RAM, deadlock) remain visible for SVA/articles
             gec_in, formula_tokens = self.preprocessor.shield_code_and_formulas(pre_res.normalized_text)
             gec_res: GECResult = self.gec.correct(gec_in)
@@ -259,7 +291,7 @@ class MultilingualNLPPipeline:
                 final_output = s2_unmasked
 
         else:
-            # Tamil or Tanglish input
+            # Tamil or Tanglish input (classic path)
             masked_s1, protected_tokens = self.preprocessor.shield_protected_tokens(pre_res.normalized_text)
             if tgt == "en":
                 mt_res = self.translator.translate(
@@ -345,13 +377,13 @@ class MultilingualNLPPipeline:
         baseline_backend = ""
         if compare_with_baseline:
             baseline_translation, baseline_backend = self._run_baseline_translation(
-                s0, pre_res.detected_language, tgt
+                s0, detected_label, tgt
             )
 
         protected_terms = self._format_protected_terms(protected_tokens)
         comparison_highlights = self._build_comparison_highlights(
             raw_input=s0,
-            detected_language=pre_res.detected_language,
+            detected_language=detected_label,
             target_language=tgt,
             corrected_english=s2_unmasked,
             translated_output=final_output,
@@ -360,10 +392,16 @@ class MultilingualNLPPipeline:
             protected_terms=protected_terms,
             tanglish_conversions=tanglish_conversions,
         )
+        if llm_res is not None:
+            comparison_highlights.insert(
+                0,
+                "Tanglish/Tamil meaning understood by a large language model (Groq) "
+                "with engineering-term awareness, instead of word-by-word lookup.",
+            )
 
         return PipelineResponse(
             raw_input=s0,
-            detected_language=pre_res.detected_language,
+            detected_language=detected_label,
             target_language=tgt,
             preprocessed_text=pre_res.normalized_text,
             corrected_english=s2_unmasked,
