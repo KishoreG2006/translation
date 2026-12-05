@@ -210,6 +210,13 @@ SAMPLE_EXAMPLES = [
     ["கணிப்பொறி நிரல்மொழிமாற்றி எவ்வாறு செயல்படுகிறது?", None, "ta", "English", True, True, False],
 ]
 
+READY_STRIP = (
+    "<div class='status-strip'><span class='badge badge-lang'>Ready</span>"
+    "<span>Choose Type or Voice, give your input, then press the button.</span></div>"
+)
+TOKENS_PLACEHOLDER = "<em>Run a sentence to inspect protected terms and Tanglish mappings.</em>"
+ERROR_PLACEHOLDER = "<p>Submit text or speech to see bilingual grammatical explanations.</p>"
+
 
 def _esc(text: Optional[str]) -> str:
     return html.escape(text or "")
@@ -244,6 +251,16 @@ def render_inline_diff_html(original: str, corrected: str) -> str:
     joined = " ".join(parts)
     joined = re.sub(r"\s+([,.!?;:])", r"\1", joined)
     return f"<div class='diff-box'>{joined}</div>"
+
+
+def render_llm_meaning_html(english: str) -> str:
+    """Shown instead of a diff when the Groq LLM understood the Tanglish/Tamil input."""
+    return (
+        "<div class='diff-box'>"
+        "<span class='badge badge-ok'>Understood by Groq LLM</span> "
+        f"English meaning: {_esc(english)}"
+        "</div>"
+    )
 
 
 def render_status_strip(res: PipelineResponse) -> str:
@@ -385,6 +402,12 @@ def _tanglish_rows(pipeline: MultilingualNLPPipeline, query: str = "") -> List[L
     return rows
 
 
+def _llm_status_text(pipeline: MultilingualNLPPipeline) -> str:
+    if pipeline.llm.available:
+        return f"Groq LLM is ON for Tanglish/Tamil ({pipeline.config.groq_llm_model})."
+    return "Groq LLM is OFF (no GROQ_API_KEY found), so the older, less accurate Tanglish path is used."
+
+
 def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
     """Construct the modern Gradio Blocks UI."""
     theme = gr.themes.Soft(
@@ -425,21 +448,34 @@ def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
             with gr.Tab("Translate & Correct"):
                 with gr.Row(equal_height=False):
                     with gr.Column(scale=5):
+                        input_mode = gr.Radio(
+                            choices=["Type", "Voice"],
+                            value="Type",
+                            label="Input Mode (only the selected mode is processed)",
+                        )
                         text_in = gr.Textbox(
                             label="Typed Input (English / Tamil / Tanglish)",
                             placeholder="e.g., Data structures is used for store datas efficiently.",
                             lines=4,
+                            visible=True,
                         )
                         audio_in = gr.Audio(
                             sources=["microphone", "upload"],
                             type="filepath",
-                            label="Or Record / Upload Speech (16 kHz Whisper ASR)",
+                            label="Record / Upload Speech (16 kHz Whisper ASR)",
+                            visible=False,
+                        )
+                        transcript_box = gr.Textbox(
+                            label="Transcript (filled after speaking; edit it if a word is wrong, then press the button again)",
+                            lines=3,
+                            interactive=True,
+                            visible=False,
                         )
                         with gr.Row():
                             src_lang = gr.Dropdown(
                                 choices=["auto", "en", "ta", "tanglish"],
                                 value="auto",
-                                label="Input Language",
+                                label="Input Language (use 'tanglish' for Tamil-English mix)",
                             )
                             tgt_lang = gr.Dropdown(
                                 choices=["Tamil", "English"],
@@ -468,16 +504,15 @@ def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
                             run_btn = gr.Button("Analyze, Correct & Translate", variant="primary", scale=3)
                             clear_btn = gr.Button("Clear", variant="secondary", scale=1)
 
+                        gr.Markdown(f"*{_llm_status_text(pipeline)}*")
                         gr.Markdown(
                             "*Privacy notice: Uploaded or recorded audio is deleted immediately after transcription; "
-                            "history is kept in memory only when opted in.*"
+                            "history is kept in memory only when opted in. Tamil/Tanglish text and audio are sent to "
+                            "Groq's API for processing.*"
                         )
 
                     with gr.Column(scale=7):
-                        status_html = gr.HTML(
-                            "<div class='status-strip'><span class='badge badge-lang'>Ready</span>"
-                            "<span>Enter text or record audio to compare Normal Translation vs. Our Project.</span></div>"
-                        )
+                        status_html = gr.HTML(READY_STRIP)
                         comparison_html = gr.HTML("")
                         with gr.Row():
                             corrected_box = gr.Textbox(
@@ -502,10 +537,10 @@ def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
                         label="Detected Language & Preprocessed Text (s1)",
                         interactive=False,
                     )
-                    tokens_html = gr.HTML("<em>Run a sentence to inspect protected terms and Tanglish mappings.</em>")
+                    tokens_html = gr.HTML(TOKENS_PLACEHOLDER)
 
                 with gr.Accordion("Bilingual Grammar Error Report (English & Tamil)", open=True):
-                    error_html = gr.HTML("<p>Submit text or speech to see bilingual grammatical explanations.</p>")
+                    error_html = gr.HTML(ERROR_PLACEHOLDER)
 
                 gr.Examples(
                     examples=SAMPLE_EXAMPLES,
@@ -549,9 +584,33 @@ def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
                 )
                 clear_hist_btn = gr.Button("Delete History")
 
+        def on_mode_change(mode: str):
+            is_voice = mode == "Voice"
+            return (
+                gr.update(visible=not is_voice),
+                gr.update(visible=is_voice),
+                gr.update(visible=is_voice),
+            )
+
+        def _diagnostics(extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+            info: Dict[str, Any] = {
+                "device": pipeline.config.device,
+                "llm": _llm_status_text(pipeline),
+                "asr_last_error": pipeline.asr.last_error,
+                "llm_last_error": pipeline.llm.last_error,
+                "gec_last_error": pipeline.gec.last_error,
+                "mt_last_error": pipeline.translator.last_error,
+                "tts_last_error": pipeline.tts.last_error,
+            }
+            if extra:
+                info.update(extra)
+            return info
+
         def on_submit(
             txt: str,
             aud: Optional[str],
+            transcript: str,
+            mode: str,
             src: str,
             tgt: str,
             brackets: bool,
@@ -560,13 +619,29 @@ def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
             save_flag: bool,
             history: List[List[str]],
         ):
-            if not (txt or "").strip() and not aud:
-                gr.Warning("Please enter text or record/upload audio first.")
+            voice_mode = mode == "Voice"
+            text_for_run = ""
+            audio_for_run: Optional[str] = None
+
+            # Only the selected mode is processed.
+            if voice_mode:
+                if aud:
+                    audio_for_run = aud
+                elif (transcript or "").strip():
+                    text_for_run = transcript.strip()  # re-run on an edited transcript
+            else:
+                text_for_run = (txt or "").strip()
+
+            if not text_for_run and not audio_for_run:
+                gr.Warning(
+                    "Please record or upload speech first." if voice_mode else "Please type a sentence first."
+                )
                 return (
                     txt,
                     aud,
+                    transcript,
                     "<div class='status-strip'><span class='badge badge-err'>Input Needed</span>"
-                    "<span>Type a sentence or upload/record speech to run the pipeline.</span></div>",
+                    "<span>Type a sentence, or switch to Voice and record/upload speech.</span></div>",
                     "",
                     "",
                     "",
@@ -574,9 +649,9 @@ def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
                     None,
                     "",
                     "<em>No input submitted yet.</em>",
-                    "<p>Submit text or speech to see grammatical explanations.</p>",
+                    ERROR_PLACEHOLDER,
                     {},
-                    {"mode": "heavy-models" if pipeline.config.load_heavy_models else "dry-run-fallback"},
+                    _diagnostics({"mode": mode}),
                     history or [],
                     history or [],
                 )
@@ -584,8 +659,8 @@ def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
             tgt_code = "ta" if tgt == "Tamil" else "en"
             try:
                 res = pipeline.run(
-                    text_input=txt,
-                    audio_path=aud,
+                    text_input=text_for_run or None,
+                    audio_path=audio_for_run,
                     source_language_hint=src,
                     target_language=tgt_code,
                     enable_tts=tts_flag,
@@ -597,7 +672,8 @@ def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
                 gr.Warning(str(exc))
                 return (
                     txt,
-                    None if aud else aud,
+                    None if audio_for_run else aud,
+                    transcript,
                     f"<div class='status-strip'><span class='badge badge-err'>Pipeline Error</span>"
                     f"<span>{_esc(str(exc))}</span></div>",
                     "",
@@ -609,13 +685,7 @@ def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
                     "<em>Processing could not complete.</em>",
                     f"<p>{_esc(str(exc))}</p>",
                     {},
-                    {
-                        "error": str(exc),
-                        "asr_last_error": pipeline.asr.last_error,
-                        "gec_last_error": pipeline.gec.last_error,
-                        "mt_last_error": pipeline.translator.last_error,
-                        "tts_last_error": pipeline.tts.last_error,
-                    },
+                    _diagnostics({"error": str(exc), "mode": mode}),
                     history or [],
                     history or [],
                 )
@@ -627,19 +697,20 @@ def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
             pre_display = f"[{res.detected_language.upper()}] {res.preprocessed_text}"
             status_markup = render_status_strip(res)
             comp_markup = render_comparison_html(res, compare_flag)
-            diff_markup = render_inline_diff_html(res.preprocessed_text, res.corrected_english)
+            if res.backends.get("mt", "").startswith("groq-llm"):
+                diff_markup = render_llm_meaning_html(res.corrected_english)
+            else:
+                diff_markup = render_inline_diff_html(res.preprocessed_text, res.corrected_english)
             tokens_markup = render_tokens_and_tanglish_html(res)
             report_markup = format_error_report(res.error_report)
 
-            backends_info = {
-                **res.backends,
-                "baseline": res.baseline_backend or "disabled",
-                "device": pipeline.config.device,
-                "asr_last_error": pipeline.asr.last_error,
-                "gec_last_error": pipeline.gec.last_error,
-                "mt_last_error": pipeline.translator.last_error,
-                "tts_last_error": pipeline.tts.last_error,
-            }
+            backends_info = _diagnostics(
+                {
+                    **res.backends,
+                    "baseline": res.baseline_backend or "disabled",
+                    "mode": mode,
+                }
+            )
 
             updated_history = list(history or [])
             if save_flag:
@@ -655,13 +726,15 @@ def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
                 )
                 updated_history = updated_history[: pipeline.config.max_history_items]
 
-            used_asr = "asr" in res.backends
-            next_text = res.raw_input if used_asr else txt
-            next_audio = None if used_asr else aud
+            # The recorded file is deleted after transcription, so clear the audio widget and
+            # keep the transcript editable for a second run.
+            next_audio = None if audio_for_run else aud
+            next_transcript = res.raw_input if voice_mode else transcript
 
             return (
-                next_text,
+                txt,
                 next_audio,
+                next_transcript,
                 status_markup,
                 comp_markup,
                 res.corrected_english,
@@ -681,21 +754,22 @@ def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
             return (
                 "",
                 None,
-                "<div class='status-strip'><span class='badge badge-lang'>Ready</span>"
-                "<span>Enter text or record audio to compare Normal Translation vs. Our Project.</span></div>",
+                "",
+                READY_STRIP,
                 "",
                 "",
                 "",
                 "",
                 None,
                 "",
-                "<em>Run a sentence to inspect protected terms and Tanglish mappings.</em>",
-                "<p>Submit text or speech to see bilingual grammatical explanations.</p>",
+                TOKENS_PLACEHOLDER,
+                ERROR_PLACEHOLDER,
             )
 
         outputs_list = [
             text_in,
             audio_in,
+            transcript_box,
             status_html,
             comparison_html,
             corrected_box,
@@ -711,16 +785,19 @@ def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
             history_table,
         ]
 
-        if hasattr(audio_in, "stop_recording"):
-            audio_in.stop_recording(fn=lambda: "", inputs=[], outputs=[text_in])
-        if hasattr(audio_in, "upload"):
-            audio_in.upload(fn=lambda: "", inputs=[], outputs=[text_in])
+        input_mode.change(
+            fn=on_mode_change,
+            inputs=[input_mode],
+            outputs=[text_in, audio_in, transcript_box],
+        )
 
         run_btn.click(
             fn=on_submit,
             inputs=[
                 text_in,
                 audio_in,
+                transcript_box,
+                input_mode,
                 src_lang,
                 tgt_lang,
                 show_brackets,
@@ -738,6 +815,7 @@ def build_interface(pipeline: MultilingualNLPPipeline) -> gr.Blocks:
             outputs=[
                 text_in,
                 audio_in,
+                transcript_box,
                 status_html,
                 comparison_html,
                 corrected_box,
