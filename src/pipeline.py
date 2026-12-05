@@ -191,8 +191,14 @@ class MultilingualNLPPipeline:
             s0 = asr_res.text
             latencies["asr"] = asr_res.latency_sec
             backends["asr"] = asr_res.backend_used
-            if source_language_hint == "auto":
-                source_language_hint = asr_res.detected_language
+
+            # Spoken Tanglish is transcribed as Tamil script, so let the preprocessor classify it.
+            # For "auto", trust Whisper's detected language only when it is English or Tamil.
+            if source_language_hint in ("auto", "tanglish"):
+                if source_language_hint == "auto" and asr_res.detected_language in ("en", "ta"):
+                    source_language_hint = asr_res.detected_language
+                else:
+                    source_language_hint = "auto"
 
         if not s0:
             raise ValueError("Either non-empty text_input or audio_path must be provided.")
