@@ -1,0 +1,67 @@
+{
+  "VERB:SVA": {
+    "label": "Subject-Verb Agreement",
+    "en": "The verb must match the subject in number (singular/plural). For example, use 'is' or 'stores' with a singular subject, and 'are' or 'store' with a plural subject.",
+    "ta": "எழுவாய் (ஒருமை/பன்மை) ஏற்ப வினைச்சொல் அமைய வேண்டும். ஒருமை எழுவாயுடன் 'is' அல்லது '-s' சேர்த்த வினைச்சொல்லையும், பன்மை எழுவாயுடன் 'are' அல்லது அடிப்படை வினைச்சொல்லையும் பயன்படுத்தவும்."
+  },
+  "VERB:TENSE": {
+    "label": "Verb Tense",
+    "en": "The verb tense should match the time or general truth being described. Use simple present tense for general scientific or engineering facts.",
+    "ta": "செயலின் காலத்திற்கு ஏற்ப வினைச்சொல்லின் காலம் அமைய வேண்டும். அறிவியல் மற்றும் பொறியியல் பொதுவான உண்மைகளுக்கு நிகழ்காலத்தைப் (Simple Present) பயன்படுத்தவும்."
+  },
+  "VERB:FORM": {
+    "label": "Verb Form",
+    "en": "Check the verb form after auxiliaries ('to', 'can', 'is', 'used for'). Use base form after 'to/can', and '-ing' after prepositions like 'for'.",
+    "ta": "துணை வினைச்சொற்களுக்குப் பிறகு ('to', 'can', 'used for') சரியான வினைச்சொல் வடிவத்தைப் பயன்படுத்தவும் ('to/can' பிறகு அடிப்படைச் சொல்; 'for' பிறகு '-ing')."
+  },
+  "DET": {
+    "label": "Determiner / Article",
+    "en": "Check articles ('a', 'an', 'the') or determiners. Singular countable nouns usually require an article ('a' before consonant sounds, 'an' before vowel sounds).",
+    "ta": "பெயர்ச்சொல்லுக்கு முன் சரியான சுட்டுச் சொற்களை ('a', 'an', 'the') பயன்படுத்தவும். ஒருமை எண்ணக்கூடிய பெயர்ச்சொற்களுக்கு முன் பொருத்தமான 'a' அல்லது 'an' அவசியம்."
+  },
+  "PREP": {
+    "label": "Preposition",
+    "en": "Use the correct preposition (e.g., 'in', 'on', 'at', 'for', 'with', 'into') to show the relationship between words.",
+    "ta": "சொற்களுக்கு இடையேயான தொடர்பைக் காட்ட சரியான முன்னிடைச்சொல்லை ('in', 'on', 'for', 'with') பயன்படுத்தவும்."
+  },
+  "NOUN:NUM": {
+    "label": "Noun Number (Singular/Plural)",
+    "en": "Check whether the noun should be singular or plural. Uncountable technical nouns like 'data', 'information', and 'software' do not take '-s'.",
+    "ta": "பெயர்ச்சொல் ஒருமையாகவோ பன்மையாகவோ சரியாக உள்ளதா எனப் பார்க்கவும். 'data', 'information', 'software' போன்ற சொற்களுக்குப் பின் '-s' சேர்க்கக் கூடாது."
+  },
+  "SPELL": {
+    "label": "Spelling Error",
+    "en": "A word was misspelled and has been corrected to its standard spelling.",
+    "ta": "சொல்லின் எழுத்துப்பிழை திருத்தப்பட்டு சரியான ஆங்கில எழுத்து வடிவத்திற்கு மாற்றப்பட்டுள்ளது."
+  },
+  "PUNCT": {
+    "label": "Punctuation",
+    "en": "Add or fix punctuation marks (periods, commas, question marks) to make the sentence structure clear.",
+    "ta": "வாக்கியத்தின் பொருள் தெளிவாக இருக்க நிறுத்தற்குறிகளை (முற்றுப்புள்ளி, காற்புள்ளி, கேள்விக்குறி) சரியாகப் பயன்படுத்தவும்."
+  },
+  "ORTH": {
+    "label": "Capitalization / Orthography",
+    "en": "Check capitalization (start of a sentence, proper nouns, or acronyms) and spacing.",
+    "ta": "வாக்கியத்தின் முதல் எழுத்து மற்றும் சுருக்கக் குறியீடுகளில் (Acronyms) பெரிய எழுத்து (Capitalization) மற்றும் இடைவெளியைச் சரிபார்க்கவும்."
+  },
+  "PRON": {
+    "label": "Pronoun Usage",
+    "en": "Use the correct pronoun matching the noun it refers to.",
+    "ta": "குறிப்பிடும் பெயர்ச்சொல்லுக்குப் பொருத்தமான பிரதிபெயரை (Pronoun) பயன்படுத்தவும்."
+  },
+  "ADJ": {
+    "label": "Adjective Usage",
+    "en": "Check the adjective form or word choice modifying the noun.",
+    "ta": "பெயர்ச்சொல்லை விவரிக்கும் பெயரடைச் சொல் (Adjective) சரியாக உள்ளதா எனப் பார்க்கவும்."
+  },
+  "ADV": {
+    "label": "Adverb Usage",
+    "en": "Use an adverb (often ending in '-ly') when modifying a verb or adjective.",
+    "ta": "வினைச்சொல்லை அல்லது பெயரடையை விவரிக்க சரியான வினையடைச் சொல்லை (Adverb) பயன்படுத்தவும்."
+  },
+  "OTHER": {
+    "label": "Word Choice / Phrasing",
+    "en": "The word or phrase was updated to make the sentence grammatically natural and clear.",
+    "ta": "வாக்கியம் இலக்கணப்படி தெளிவாகவும் இயல்பாகவும் இருக்கச் சொல் அல்லது சொற்றொடர் திருத்தப்பட்டுள்ளது."
+  }
+}

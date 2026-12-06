@@ -1,0 +1,36 @@
+# Core Deep Learning & Transformers
+torch>=2.1.0
+transformers>=4.40.0,<4.50.0
+huggingface-hub>=0.26.0,<1.0
+click>=7.1,<8.2
+accelerate>=0.29.0
+peft>=0.10.0
+datasets>=2.19.0
+sentencepiece>=0.2.0
+bitsandbytes>=0.43.0
+
+# Speech Recognition (ASR) & Audio Processing
+openai-whisper>=20231117
+faster-whisper>=1.0.0
+librosa>=0.10.1
+soundfile>=0.12.1
+groq>=0.9.0
+
+# Grammar Error Alignment & Translation Evaluation
+errant>=2.3.3
+spacy>=3.7.0
+sacrebleu>=2.4.0
+jiwer>=3.0.4
+
+# Indic NLP & Tanglish Toolkit (CaSc-6385/tamil-tanglish-toolkit)
+indic-nlp-library>=0.92
+aksharamukha>=2.2
+# tamil-edu-transliterate (installed from git+https://github.com/CaSc-6385/tamil-tanglish-toolkit.git#subdirectory=packages/transliterate in Colab)
+# IndicTransToolkit (install from AI4Bharat GitHub in Colab/Kaggle)
+
+# Text-to-Speech (Zero GPU)
+edge-tts>=7.3.0
+gTTS>=2.5.1
+
+# Web UI
+gradio>=4.36.0
