@@ -33,8 +33,9 @@ _OLLAMA_INSTRUCTION = (
     "rewrite it as correct, natural, written Tamil in Tamil script. The romanized "
     "spelling is informal and phonetic — interpret what the words MEAN, fix the "
     "spelling, join or split words correctly, and use proper Tamil grammar and verb "
-    "tenses. Translate any English words into Tamil too. "
-    "ALWAYS reply in Tamil (தமிழ்) script — never English, Hindi, Korean or any other "
+    "tenses. Keep English engineering/technical terms (like CPU, RAM, Deadlock, "
+    "Compiler, Algorithm, Program, Voltage, Circuit) in English script. "
+    "ALWAYS reply in Tamil (தமிழ்) script — never Hindi, Korean or any other "
     "language. Keep the meaning EXACT: if the Tanglish is negative (endings like "
     "-la / -illa / -aadhu mean 'did not'), keep it negative; if it is positive, keep "
     "it positive — never flip it. Reply with ONLY the final Tamil sentence — no "
@@ -44,22 +45,16 @@ _OLLAMA_INSTRUCTION = (
 _OLLAMA_FEWSHOT = (
     "Tanglish: nettru raathiri naan nalla thoonganaen\n"
     "Tamil: நேற்று இரவு நான் நன்றாக தூங்கினேன்.\n"
-    "Tanglish: naan nadakumbothu mazhai vanthuchu\n"
-    "Tamil: நான் நடந்துகொண்டிருந்தபோது மழை வந்தது.\n"
-    "Tanglish: oru naai ennai paathu kuraichuthu\n"
-    "Tamil: ஒரு நாய் என்னை பார்த்து குரைத்தது.\n"
-    "Tanglish: avalukku romba pasikuthu\n"
-    "Tamil: அவளுக்கு மிகவும் பசிக்கிறது.\n"
     "Tanglish: naan nethu saapdala\n"
     "Tamil: நான் நேற்று சாப்பிடவில்லை.\n"
-    "Tanglish: thambi pandu vilayadinaan\n"
-    "Tamil: தம்பி பந்து விளையாடினான்.\n"
-    "Tanglish: enaku sweet pidikum\n"
-    "Tamil: எனக்கு இனிப்பு பிடிக்கும்.\n"
-    "Tanglish: naan bus miss panniten\n"
-    "Tamil: நான் பேருந்தை தவறவிட்டேன்.\n"
-    "Tanglish: romba nandri\n"
-    "Tamil: மிக்க நன்றி.\n"
+    "Tanglish: Deadlock enna? Simple aa explain pannunga.\n"
+    "Tamil: Deadlock என்றால் என்ன? எளிமையாக விளக்குங்கள்.\n"
+    "Tanglish: Compiler epdi work aagum? Konjam sollunga.\n"
+    "Tamil: Compiler எப்படி வேலை செய்யும்? கொஞ்சம் சொல்லுங்கள்.\n"
+    "Tanglish: Indha circuit la voltage romba kammiya irukku.\n"
+    "Tamil: இந்த circuit-இல் voltage மிகவும் குறைவாக உள்ளது.\n"
+    "Tanglish: naan indha program ah run panna mudiyala\n"
+    "Tamil: என்னால் இந்த program-ஐ run செய்ய முடியவில்லை.\n"
 )
 
 
@@ -169,7 +164,12 @@ class TanglishToolkitTranslator:
                 )
             else:
                 from tamil_edu_transliterate.ollama import OllamaTransliterator
-                impl = OllamaTransliterator(
+
+                class _EngineeringOllamaTransliterator(OllamaTransliterator):
+                    def _prompt(self, item: str) -> str:
+                        return f"{_OLLAMA_INSTRUCTION}\n\n{_OLLAMA_FEWSHOT}Tanglish: {item}\nTamil:"
+
+                impl = _EngineeringOllamaTransliterator(
                     model=model,
                     url=self.config.ollama_api_url,
                     timeout=self.config.ollama_timeout_sec,

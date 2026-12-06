@@ -25,6 +25,7 @@ jiwer>=3.0.4
 # Indic NLP & Tanglish Toolkit (CaSc-6385/tamil-tanglish-toolkit)
 indic-nlp-library>=0.92
 aksharamukha>=2.2
+sacremoses>=0.1.1
 # tamil-edu-transliterate (installed from git+https://github.com/CaSc-6385/tamil-tanglish-toolkit.git#subdirectory=packages/transliterate in Colab)
 # IndicTransToolkit (install from AI4Bharat GitHub in Colab/Kaggle)
 

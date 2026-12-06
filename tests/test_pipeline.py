@@ -15,7 +15,11 @@ from src.tanglish_toolkit import _clean_ollama_response
 
 class TestMultilingualPipeline(unittest.TestCase):
     def setUp(self):
-        self.cfg = PipelineConfig(load_heavy_models=False)
+        self.cfg = PipelineConfig(
+            load_heavy_models=False,
+            tanglish_backend="lexicon",
+            gec_model_name="grammarly/coedit-large",
+        )
         self.pipeline = MultilingualNLPPipeline(self.cfg)
 
     def test_language_detection_english_tamil_tanglish(self):
